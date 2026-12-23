@@ -81,6 +81,39 @@ def test_backend_errors_never_retry_on_cpu(monkeypatch):
         (lambda raw: {**raw, "Wm": raw["Wm"][:, :3]}, ValueError, "Wm"),
         (lambda raw: {**raw, "statev": np.zeros((len(raw["time"]), 2))}, ValueError, "statev"),
         (lambda raw: {k: v for k, v in raw.items() if k != "Lt"}, ValueError, "Lt"),
+        (
+            lambda raw: {
+                k: (v[:1] if isinstance(v, np.ndarray) else v) for k, v in raw.items()
+            },
+            ValueError,
+            "expected 4",
+        ),
+        (
+            lambda raw: {**raw, "sigma": np.full_like(raw["sigma"], np.nan)},
+            ValueError,
+            "non-finite",
+        ),
+        (
+            lambda raw: {**raw, "sigma": raw["sigma"].astype(np.complex128)},
+            TypeError,
+            "dtype",
+        ),
+        (lambda raw: {**raw, "sigma": raw["sigma"].tolist()}, TypeError, "ndarray"),
+        (
+            lambda raw: {**raw, "block": raw["block"].astype(float) + 0.5},
+            TypeError,
+            "dtype",
+        ),
+        (
+            lambda raw: {**raw, "block": np.full_like(raw["block"], -1)},
+            ValueError,
+            "block",
+        ),
+        (
+            lambda raw: {**raw, "block": np.full_like(raw["block"], 99)},
+            ValueError,
+            "block",
+        ),
     ],
 )
 def test_malformed_backend_histories_are_rejected(corrupt, error, match):
@@ -89,6 +122,81 @@ def test_malformed_backend_histories_are_rejected(corrupt, error, match):
 
     with pytest.raises(error, match=match):
         run(backend=bad, record_tangent=True)
+
+
+def test_zero_increment_abort_from_native_backend_is_preserved():
+    class AlwaysCut(sim.PythonUMAT):
+        nstatev = 1
+
+        def __init__(self):
+            self.L = sim.L_iso([70000.0, 0.3], "Enu")
+
+        def integrate(self, *, DEtot, sigma, statev, Wm, **kw):
+            if np.any(DEtot):
+                raise sim.StepCut()
+            return sigma, self.L, statev, Wm
+
+    step = StepMeca("strain", value=[0.01, 0, 0, 0, 0, 0], ninc=5, Dn_mini=1e-2)
+    res = solve(
+        step,
+        AlwaysCut(),
+        inforce=0,
+        raise_on_abort=False,
+        backend=lambda **kw: sim._core.solver_run(**kw),
+    )
+    assert res.status == 1
+    assert len(res) == 0
+    assert res["Stress"].shape == (6, 0)
+    assert res["Statev"].shape == (1, 0)
+    assert res["TangentMatrix"].shape == (6, 6, 0)
+
+    with pytest.raises(RuntimeError, match="aborted early"):
+        solve(
+            step,
+            AlwaysCut(),
+            inforce=0,
+            backend=lambda **kw: sim._core.solver_run(**kw),
+        )
+
+
+def test_thermomechanical_backend_propagates_sv_type_and_validates_tangent_group():
+    from simcoon.solver import StepThermomeca
+
+    step = StepThermomeca(
+        control="strain",
+        value=[0.001, 0.0, 0.0, 0.0, 0.0, 0.0],
+        thermal_control="temperature",
+        T_final=303.15,
+        ninc=2,
+    )
+    props = [7800.0, 500.0, 210000.0, 0.3, 1e-5]
+
+    def drop_sv_type(**problem):
+        raw = sim._core.solver_run(**problem)
+        raw.pop("sv_type")
+        return raw
+
+    res = solve(step, "ELISO", props, 1, backend=drop_sv_type, record_tangent=True)
+    assert res.sv_type == 2
+    assert "Q" in res.scalar_data
+    assert "Wt" in res.field_data
+    assert "dSdE" in res.field_data
+
+    def partial_coupled(**problem):
+        raw = sim._core.solver_run(**{**problem, "record_tangent": True})
+        raw.pop("drdT")
+        return raw
+
+    with pytest.raises(ValueError, match="drdT"):
+        solve(step, "ELISO", props, 1, backend=partial_coupled, record_tangent=False)
+
+    def missing_dsde(**problem):
+        raw = sim._core.solver_run(**{**problem, "record_tangent": True})
+        raw.pop("dSdE")
+        return raw
+
+    with pytest.raises(ValueError, match="dSdE"):
+        solve(step, "ELISO", props, 1, backend=missing_dsde, record_tangent=False)
 
 
 def test_aborted_partial_history_with_consistent_rows_is_accepted():

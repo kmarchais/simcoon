@@ -33,22 +33,54 @@ def _exact_int(value: Any, name: str) -> int:
     return int(value)
 
 
-def _check_shape(
-    raw: dict[str, Any], key: str, expected: tuple[tuple[int, ...], ...]
-) -> None:
+def _expected_records(blocks_py: Sequence[dict[str, Any]]) -> int:
+    total = 0
+    for block in blocks_py:
+        n_inc = 0
+        for step in block["steps"]:
+            if step["mode"] == 3:
+                n_inc += int(np.asarray(step["tab_data"]).shape[0])
+            elif step.get("Dn_inc", 0.0) > 0.0:
+                n_inc += int(round(1.0 / step["Dn_inc"]))
+        total += n_inc * int(block["ncycle"])
+    return total
+
+
+def _check_array(
+    raw: dict[str, Any],
+    key: str,
+    expected: tuple[tuple[int, ...], ...],
+    *,
+    kind: str,
+    allow_empty_2d: tuple[int, ...] | None = None,
+) -> np.ndarray:
     if key not in raw:
         raise ValueError(f"solver backend result missing required field {key!r}")
-    arr = np.asarray(raw[key])
+    arr = raw[key]
+    if not isinstance(arr, np.ndarray):
+        raise TypeError(
+            f"solver backend field {key!r} must be a numpy.ndarray, got {type(arr).__name__}"
+        )
+    if arr.dtype.kind not in kind:
+        raise TypeError(
+            f"solver backend field {key!r} has invalid dtype {arr.dtype}"
+        )
+    if allow_empty_2d is not None and arr.shape == (0, 0):
+        return np.empty(allow_empty_2d, dtype=arr.dtype)
     if arr.shape not in expected:
         shapes = " or ".join(str(shape) for shape in expected)
         raise ValueError(
             f"solver backend field {key!r} has shape {arr.shape}, expected {shapes}"
         )
+    if kind == "fi" and not np.isfinite(arr).all():
+        raise ValueError(f"solver backend field {key!r} contains non-finite values")
+    return arr
 
 
 def _validate_solver_result(
     raw: Any,
     *,
+    blocks_py: Sequence[dict[str, Any]],
     nstatev: int,
     record_tangent: bool,
     thermomechanical: bool,
@@ -64,35 +96,122 @@ def _validate_solver_result(
         raise ValueError(
             f"solver backend sv_type must be {expected_sv_type}, got {sv_type}"
         )
+
+    validated: dict[str, Any] = dict(raw)
+    validated["status"] = status
+    validated["sv_type"] = sv_type
+
     if "time" not in raw:
         raise ValueError("solver backend result missing required field 'time'")
-    time = np.asarray(raw["time"])
-    if time.ndim != 1:
-        raise ValueError(f"solver backend field 'time' must be 1D, got shape {time.shape}")
+    time = raw["time"]
+    if not isinstance(time, np.ndarray):
+        raise TypeError(
+            f"solver backend field 'time' must be a numpy.ndarray, got {type(time).__name__}"
+        )
+    if time.ndim != 1 or time.dtype.kind not in "fi" or not np.isfinite(time).all():
+        raise ValueError(
+            f"solver backend field 'time' must be a finite real 1D array, got shape {time.shape} dtype {time.dtype}"
+        )
     n = time.shape[0]
+    expected = _expected_records(blocks_py)
+    if status == 0 and n != expected:
+        raise ValueError(
+            f"solver backend returned {n} records for status=0, expected {expected}"
+        )
+    if status == 1 and n > expected:
+        raise ValueError(
+            f"solver backend returned {n} records for status=1, exceeding expected {expected}"
+        )
+    empty_ok = status == 1 and n == 0
 
-    for key in ("T", "block", "cycle", "step", "inc"):
-        _check_shape(raw, key, ((n,),))
+    validated["T"] = _check_array(raw, "T", ((n,),), kind="fi")
+    block_arr = _check_array(raw, "block", ((n,),), kind="iu")
+    cycle_arr = _check_array(raw, "cycle", ((n,),), kind="iu")
+    step_arr = _check_array(raw, "step", ((n,),), kind="iu")
+    inc_arr = _check_array(raw, "inc", ((n,),), kind="iu")
+    if n > 0:
+        n_blocks = len(blocks_py)
+        if np.any(block_arr < 0) or np.any(block_arr >= n_blocks):
+            raise ValueError("solver backend 'block' indices are out of range")
+        ncycles = np.array([int(b["ncycle"]) for b in blocks_py], dtype=np.int64)
+        nsteps = np.array([len(b["steps"]) for b in blocks_py], dtype=np.int64)
+        b_idx = block_arr.astype(np.int64, copy=False)
+        if np.any(cycle_arr < 0) or np.any(cycle_arr >= ncycles[b_idx]):
+            raise ValueError("solver backend 'cycle' indices are out of range")
+        if np.any(step_arr < 0) or np.any(step_arr >= nsteps[b_idx]):
+            raise ValueError("solver backend 'step' indices are out of range")
+        if np.any(inc_arr < 0):
+            raise ValueError("solver backend 'inc' indices must be non-negative")
+
     for key in ("sigma", "tau", "PKII", "etot", "Etot"):
-        _check_shape(raw, key, ((n, 6),))
-    _check_shape(raw, "Wm", ((n, 4),))
-    _check_shape(raw, "statev", ((n, nstatev),))
+        validated[key] = _check_array(
+            raw, key, ((n, 6),), kind="fi", allow_empty_2d=(0, 6) if empty_ok else None
+        )
+    validated["Wm"] = _check_array(
+        raw, "Wm", ((n, 4),), kind="fi", allow_empty_2d=(0, 4) if empty_ok else None
+    )
+    validated["statev"] = _check_array(
+        raw,
+        "statev",
+        ((n, nstatev),),
+        kind="fi",
+        allow_empty_2d=(0, nstatev) if empty_ok else None,
+    )
     for key in ("F1", "R", "DR"):
-        _check_shape(raw, key, ((n, 9), (n, 3, 3)))
+        validated[key] = _check_array(
+            raw,
+            key,
+            ((n, 9), (n, 3, 3)),
+            kind="fi",
+            allow_empty_2d=(0, 9) if empty_ok else None,
+        )
 
     if sv_type == 1:
         if record_tangent or "Lt" in raw:
-            _check_shape(raw, "Lt", ((n, 36), (n, 6, 6)))
+            validated["Lt"] = _check_array(
+                raw,
+                "Lt",
+                ((n, 36), (n, 6, 6)),
+                kind="fi",
+                allow_empty_2d=(0, 36) if empty_ok else None,
+            )
     else:
         for key in ("Q", "r"):
-            _check_shape(raw, key, ((n,),))
-        _check_shape(raw, "Wt", ((n, 3),))
-        if record_tangent or "dSdE" in raw:
-            _check_shape(raw, "dSdE", ((n, 36), (n, 6, 6)))
-            _check_shape(raw, "dSdT", ((n, 6),))
-            _check_shape(raw, "drdE", ((n, 6),))
-            _check_shape(raw, "drdT", ((n,), (n, 1)))
-    return raw
+            validated[key] = _check_array(raw, key, ((n,),), kind="fi")
+        validated["Wt"] = _check_array(
+            raw, "Wt", ((n, 3),), kind="fi", allow_empty_2d=(0, 3) if empty_ok else None
+        )
+        coupled = ("dSdE", "dSdT", "drdE", "drdT")
+        if record_tangent or any(key in raw for key in coupled):
+            validated["dSdE"] = _check_array(
+                raw,
+                "dSdE",
+                ((n, 36), (n, 6, 6)),
+                kind="fi",
+                allow_empty_2d=(0, 36) if empty_ok else None,
+            )
+            validated["dSdT"] = _check_array(
+                raw,
+                "dSdT",
+                ((n, 6),),
+                kind="fi",
+                allow_empty_2d=(0, 6) if empty_ok else None,
+            )
+            validated["drdE"] = _check_array(
+                raw,
+                "drdE",
+                ((n, 6),),
+                kind="fi",
+                allow_empty_2d=(0, 6) if empty_ok else None,
+            )
+            validated["drdT"] = _check_array(
+                raw,
+                "drdT",
+                ((n,), (n, 1)),
+                kind="fi",
+                allow_empty_2d=(0, 1) if empty_ok else None,
+            )
+    return validated
 
 
 def solve(
@@ -306,6 +425,7 @@ def solve(
         )
         raw = _validate_solver_result(
             raw,
+            blocks_py=blocks_py,
             nstatev=int(nstatev),
             record_tangent=bool(record_tangent),
             thermomechanical=thermomechanical,
