@@ -677,3 +677,18 @@ def test_native_accumulation_and_distinct_tabular_boundary():
         blocks = path(1.0, 1, 1.0 + offset * np.spacing(1.0))
         with pytest.raises(ValueError, match="chronological"):
             solve(blocks, "ELISO", props, 1, backend=collapse_boundary)
+
+
+@pytest.mark.parametrize("mode, duration, count", [("linear", 0.1, 5), ("sinusoidal", 1.0, 8)])
+def test_geodesic_tabular_boundary_matches_native(mode, duration, count):
+    from simcoon.solver import Block
+
+    target = [1.05, 0, 0, 0, 1, 0, 0, 0, 1]
+    props = [70000.0, 0.3, 0.0]
+    ramp = StepMeca("F", value=target, time=duration, ninc=count, mode=mode)
+    ref = solve([Block([ramp], control_type="F")], "ELISO", props, 1)
+    end = ref["Time"][-1]
+    hold = StepMeca("F", mode="tabular", tabular=np.array([[end, *target]]))
+    blocks = [Block([ramp, hold], control_type="F")]
+    result = solve(blocks, "ELISO", props, 1, backend=sim._core.solver_run)
+    np.testing.assert_array_equal(result["Time"][-2:], [end, end])

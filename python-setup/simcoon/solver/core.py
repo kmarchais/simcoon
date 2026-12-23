@@ -76,17 +76,23 @@ def _expected_schedule(
                         else:
                             t_comp += (step_time - next_sum) + t_sum
                         t_sum = next_sum
-                        sin_kin = control_type >= 5 and int(step["mode"]) == 2
                         buf = np.empty(n_inc + 1, dtype=np.float64)
                         buf[0] = t_seq
-                        if sin_kin:
-                            # Geodesic sinusoidal time weighting (step_meca.cpp).
-                            k = np.arange(1, n_inc + 1, dtype=np.float64)
-                            w = np.cos(math.pi + k * 2.0 * math.pi / (n_inc + 1)) + 1.0
-                            w = w * (n_inc / float(np.sum(w)))
-                            buf[1:] = (w / float(np.sum(w))) * step_time
-                        else:
+                        if control_type < 5:
                             buf[1:] = step_time / n_inc
+                        elif int(step["mode"]) != 2:
+                            # geodesic_F_increments normalizes before scaling.
+                            buf[1:] = (1.0 / n_inc) * step_time
+                        else:
+                            # Match the scalar cos, sequential normalization and
+                            # two accumulators in Armadillo's sum of the weights.
+                            weights = buf[1:]
+                            for i in range(n_inc):
+                                angle = math.pi + (i + 1) * 2.0 * math.pi / (n_inc + 1)
+                                weights[i] = math.cos(angle) + 1.0
+                            weights[:] = weights * n_inc / np.cumsum(weights)[-1]
+                            total = sum(weights[::2]) + sum(weights[1::2])
+                            weights[:] = (weights / total) * step_time
                         np.cumsum(buf, out=buf)
                         times_f.extend(buf[1:].tolist())
                         t_seq = float(buf[-1])
