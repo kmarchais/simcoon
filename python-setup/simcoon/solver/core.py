@@ -61,17 +61,21 @@ def _expected_schedule(
                     n_inc = math.floor(1.0 / step["Dn_inc"] + 0.5)
                     if n_inc > 0:
                         step_time = float(step["time"])
+                        t_end = t_cur + step_time
                         if control_type >= 5 and int(step["mode"]) == 2:
                             # Geodesic sinusoidal time weighting (step_meca.cpp).
                             k = np.arange(1, n_inc + 1, dtype=np.float64)
                             w = np.cos(math.pi + k * 2.0 * math.pi / (n_inc + 1)) + 1.0
                             dts = (w / float(w.sum())) * step_time
-                            times_f.extend((t_cur + np.cumsum(dts)).tolist())
+                            step_t = t_cur + np.cumsum(dts)
+                            step_t[-1] = t_end
+                            times_f.extend(step_t.tolist())
                         else:
                             dt = step_time / n_inc
-                            for k in range(1, n_inc + 1):
+                            for k in range(1, n_inc):
                                 times_f.append(t_cur + k * dt)
-                        t_cur += step_time
+                            times_f.append(t_end)
+                        t_cur = t_end
                 else:
                     n_inc = 0
                 if n_inc > 0:
@@ -168,8 +172,7 @@ def _validate_solver_result(
     if n > 0:
         time_f = np.asarray(time, dtype=np.float64)
         exp_t = exp_time[:n]
-        t_scale = float(np.max(np.abs(exp_t)))
-        tol_t = 1e-5 * np.abs(exp_t) + 1e-12 * t_scale
+        tol_t = 1e-5 * np.abs(exp_t)
         if not np.all(np.abs(time_f - exp_t) <= tol_t):
             raise ValueError(
                 "solver backend 'time' values do not match the requested schedule"
@@ -183,9 +186,7 @@ def _validate_solver_result(
         if n > 1:
             exp_dt = np.diff(exp_t)
             got_dt = np.diff(time_f)
-            if np.any((exp_dt > 0.0) & (got_dt <= 0.0)) or np.any(
-                (exp_dt >= 0.0) & (got_dt < 0.0)
-            ):
+            if np.any(got_dt < 0.0) or np.any((exp_dt > 0.0) & (got_dt <= 0.0)):
                 raise ValueError(
                     "solver backend 'time' values violate chronological order"
                 )

@@ -436,3 +436,96 @@ def test_sinusoidal_kinematic_F_and_gradU_schedules_match_native():
         np.testing.assert_allclose(got_t["Time"], [0.25, 0.75, 1.0], atol=1e-14)
         np.testing.assert_allclose(got_t["Time"], ref_t["Time"], atol=1e-14)
         np.testing.assert_allclose(got_t["Stress"], ref_t["Stress"], atol=1e-12)
+
+
+def test_sinusoidal_step_boundary_and_local_time_tolerance():
+    from simcoon.solver import Block
+
+    F_target = [1.05, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    F_tab = np.array([[1.0, 1.05, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]])
+
+    # 1) Sinusoidal F step (ninc=2, time=1.0) followed by a tabular step at t=1.0
+    # must accept the exact native [..., 1.0, 1.0] history without rejecting on
+    # cumsum rounding (0.9999999999999999 vs 1.0).
+    blk_two = Block(
+        [
+            StepMeca("F", value=F_target, time=1.0, ninc=2, mode="sinusoidal"),
+            StepMeca("F", mode="tabular", tabular=F_tab),
+        ],
+        control_type="F",
+    )
+    ref_two = solve([blk_two], "ELISO", [70000.0, 0.3, 0.0], 1)
+    got_two = solve(
+        [blk_two],
+        "ELISO",
+        [70000.0, 0.3, 0.0],
+        1,
+        backend=lambda **problem: sim._core.solver_run(**problem),
+    )
+    np.testing.assert_allclose(got_two["Time"], [0.5, 1.0, 1.0], atol=1e-14)
+    np.testing.assert_allclose(got_two["Stress"], ref_two["Stress"], atol=1e-12)
+
+    # 2) Sinusoidal F step (ninc=12, time=1.0) followed by a tabular step at t=1.0:
+    # a corrupted backward step [..., 1.0, 0.999995] must be rejected regardless of
+    # cumsum rounding (1.0000000000000002 vs 1.0).
+    blk_twelve = Block(
+        [
+            StepMeca("F", value=F_target, time=1.0, ninc=12, mode="sinusoidal"),
+            StepMeca("F", mode="tabular", tabular=F_tab),
+        ],
+        control_type="F",
+    )
+
+    def corrupted_boundary(**problem):
+        raw = sim._core.solver_run(
+            **{
+                **problem,
+                "blocks": [
+                    {
+                        **problem["blocks"][0],
+                        "steps": [
+                            problem["blocks"][0]["steps"][0],
+                            {
+                                **problem["blocks"][0]["steps"][1],
+                                "tab_data": np.array(
+                                    [[1.000001, 1.05, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]]
+                                ),
+                            },
+                        ],
+                    }
+                ],
+            }
+        )
+        t = raw["time"].copy()
+        t[-2] = 1.0
+        t[-1] = 0.999995
+        raw["time"] = t
+        return raw
+
+    with pytest.raises(ValueError, match="chronological"):
+        solve([blk_twelve], "ELISO", [70000.0, 0.3, 0.0], 1, backend=corrupted_boundary)
+
+    # 3) Mixed-duration tabular path [1e-6, 1e6]: global max time must not hide a
+    # 1000x error in the early 1e-6 increment.
+    mixed_tab = np.array([[1e-6, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0], [1e6, 0.002, 0.0, 0.0, 0.0, 0.0, 0.0]])
+    mixed_step = StepMeca(["E", "S", "S", "S", "S", "S"], mode="tabular", tabular=mixed_tab)
+
+    ref_mixed = solve(mixed_step, "ELISO", [70000.0, 0.3, 0.0], 1)
+    got_mixed = solve(
+        mixed_step,
+        "ELISO",
+        [70000.0, 0.3, 0.0],
+        1,
+        backend=lambda **problem: sim._core.solver_run(**problem),
+    )
+    np.testing.assert_allclose(got_mixed["Time"], ref_mixed["Time"], atol=1e-18)
+
+    def bad_early_time(**problem):
+        raw = sim._core.solver_run(**problem)
+        t = raw["time"].copy()
+        t[0] = 1e-9
+        raw["time"] = t
+        return raw
+
+    with pytest.raises(ValueError, match="schedule"):
+        solve(mixed_step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=bad_early_time)
