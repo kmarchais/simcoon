@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from simcoon import _core
 
 UMAT_BACKEND_GROUP = "simcoon.umat_backends"
 SOLVER_BACKEND_GROUP = "simcoon.solver_backends"
 
-_BACKEND_INFO_FIELDS = frozenset(
-    {"name", "standard_umats", "devices", "device_batch", "point_kernel"}
-)
+_BACKEND_INFO_FIELDS = frozenset({"name", "standard_umats", "devices"})
 
 
 def _load_entry_point(group: str, name: str, *, label: str) -> Callable:
@@ -66,7 +63,6 @@ class UmatBackendInfo:
 
     Finite-element couplers (such as Fedoo GPU plugins) read this descriptor to
     distinguish standard accelerated Simcoon evaluators from custom user laws
-    and to negotiate device-resident batch or fused point-kernel execution
     without importing backend-specific packages.
 
     Attributes
@@ -78,46 +74,42 @@ class UmatBackendInfo:
         Simcoon constitutive semantics.
     devices : tuple[str, ...]
         Supported device families (for example ``("cpu", "cuda")``).
-    device_batch : callable, optional
-        Zero-copy device-resident batch evaluator (for example accepting DLPack
-        or backend device buffers and pre-allocated outputs).
-    point_kernel : callable, optional
-        Lookup ``point_kernel(target, umat_name) -> callable | None`` returning
-        a compiler-specific device point function (for ``target`` such as
-        ``"warp"``, ``"taichi"``, ``"numba"`` or ``"cuda"``).
     """
 
     name: str
     standard_umats: frozenset[str] = frozenset()
     devices: tuple[str, ...] = ("cpu",)
-    device_batch: Callable | None = None
-    point_kernel: Callable[[str, str], Any] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name:
             raise ValueError("UmatBackendInfo.name must be a non-empty string")
-        if isinstance(self.standard_umats, (str, bytes)):
+        if not isinstance(self.standard_umats, Collection) or isinstance(
+            self.standard_umats, (str, bytes)
+        ):
             raise TypeError(
-                "UmatBackendInfo.standard_umats must be an iterable of UMAT names, not a string"
+                "UmatBackendInfo.standard_umats must be a reusable collection of "
+                "UMAT names, not a string or iterator"
             )
         umats = frozenset(self.standard_umats)
         if not all(isinstance(item, str) and item for item in umats):
-            raise TypeError("UmatBackendInfo.standard_umats entries must be non-empty strings")
+            raise TypeError(
+                "UmatBackendInfo.standard_umats entries must be non-empty strings"
+            )
         object.__setattr__(self, "standard_umats", umats)
 
-        if isinstance(self.devices, (str, bytes)):
+        if not isinstance(self.devices, Collection) or isinstance(
+            self.devices, (str, bytes)
+        ):
             raise TypeError(
-                "UmatBackendInfo.devices must be an iterable of device names, not a string"
+                "UmatBackendInfo.devices must be a reusable collection of "
+                "device names, not a string or iterator"
             )
         devices = tuple(self.devices)
         if not devices or not all(isinstance(item, str) and item for item in devices):
-            raise TypeError("UmatBackendInfo.devices entries must be non-empty strings")
+            raise TypeError(
+                "UmatBackendInfo.devices entries must be non-empty strings"
+            )
         object.__setattr__(self, "devices", devices)
-
-        if self.device_batch is not None and not callable(self.device_batch):
-            raise TypeError("UmatBackendInfo.device_batch must be callable or None")
-        if self.point_kernel is not None and not callable(self.point_kernel):
-            raise TypeError("UmatBackendInfo.point_kernel must be callable or None")
 
 
 def umat_backend_info(provider: object) -> UmatBackendInfo | None:

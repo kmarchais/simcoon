@@ -223,3 +223,86 @@ def test_all_hardening_and_damage_variants_match_layout(mechanism):
     assert list(mat.props_label.values()) == list(range(mat.nprops))
     assert _covered_state_indices(mat.statev_label) == list(range(mat.nstatev))
 
+
+def test_every_parameter_sentinel_matches_its_canonical_prop_index():
+    """Distinct sentinel values catch swapped labels of equal-length blocks."""
+    ortho = modular.ModularMaterial(
+        elasticity=modular.OrthotropicElasticity(
+            11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0,
+            alpha1=21.0, alpha2=22.0, alpha3=23.0,
+        ),
+        mechanisms=[
+            modular.Plasticity(
+                sigma_Y=101.0,
+                yield_criterion=modular.AnisotropicYield(
+                    201.0, 202.0, 203.0, 204.0, 205.0, 206.0, 207.0, 208.0, 209.0
+                ),
+                isotropic_hardening=modular.CombinedVoceHardening(
+                    terms=((301.0, 302.0), (303.0, 304.0))
+                ),
+                kinematic_hardening=modular.ChabocheHardening(
+                    terms=((401.0, 402.0), (403.0, 404.0))
+                ),
+            ),
+            modular.Plasticity(
+                sigma_Y=501.0,
+                yield_criterion=modular.DFAYield(
+                    511.0, 512.0, 513.0, 514.0, 515.0, 516.0, 517.0
+                ),
+                isotropic_hardening=modular.JohnsonCookHardening(
+                    B=601.0, n=0.602, C=0.603, pdot0=604.0,
+                    m=1.605, T_ref=606.0, T_melt=1607.0,
+                ),
+            ),
+            modular.Viscoelasticity(
+                terms=((701.0, 0.702, 703.0, 704.0), (711.0, 0.712, 713.0, 714.0))
+            ),
+            modular.Damage(
+                Y_0=801.0, Y_c=802.0,
+                damage_type=modular.DamageType.WEIBULL, A=803.0, n=804.0,
+            ),
+        ],
+    )
+    expected = {
+        "elasticity.C1": 11.0, "elasticity.C2": 12.0, "elasticity.C3": 13.0,
+        "elasticity.C4": 14.0, "elasticity.C5": 15.0, "elasticity.C6": 16.0,
+        "elasticity.C7": 17.0, "elasticity.C8": 18.0, "elasticity.C9": 19.0,
+        "elasticity.alpha1": 21.0, "elasticity.alpha2": 22.0, "elasticity.alpha3": 23.0,
+        "mechanisms.count": 4.0,
+        "mechanism_0.sigma_Y": 101.0,
+        "mechanism_0.yield.P11": 201.0, "mechanism_0.yield.P22": 202.0,
+        "mechanism_0.yield.P33": 203.0, "mechanism_0.yield.P12": 204.0,
+        "mechanism_0.yield.P13": 205.0, "mechanism_0.yield.P23": 206.0,
+        "mechanism_0.yield.P44": 207.0, "mechanism_0.yield.P55": 208.0,
+        "mechanism_0.yield.P66": 209.0,
+        "mechanism_0.isotropic_hardening.Q_0": 301.0,
+        "mechanism_0.isotropic_hardening.b_0": 302.0,
+        "mechanism_0.isotropic_hardening.Q_1": 303.0,
+        "mechanism_0.isotropic_hardening.b_1": 304.0,
+        "mechanism_0.kinematic_hardening.C_0": 401.0,
+        "mechanism_0.kinematic_hardening.D_0": 402.0,
+        "mechanism_0.kinematic_hardening.C_1": 403.0,
+        "mechanism_0.kinematic_hardening.D_1": 404.0,
+        "mechanism_1.sigma_Y": 501.0,
+        "mechanism_1.yield.F": 511.0, "mechanism_1.yield.G": 512.0,
+        "mechanism_1.yield.H": 513.0, "mechanism_1.yield.L": 514.0,
+        "mechanism_1.yield.M": 515.0, "mechanism_1.yield.N": 516.0,
+        "mechanism_1.yield.K": 517.0,
+        "mechanism_1.isotropic_hardening.B": 601.0,
+        "mechanism_1.isotropic_hardening.n": 0.602,
+        "mechanism_1.isotropic_hardening.C": 0.603,
+        "mechanism_1.isotropic_hardening.pdot0": 604.0,
+        "mechanism_1.isotropic_hardening.m": 1.605,
+        "mechanism_1.isotropic_hardening.T_ref": 606.0,
+        "mechanism_1.isotropic_hardening.T_melt": 1607.0,
+        "mechanism_2.prony.E_0": 701.0, "mechanism_2.prony.nu_0": 0.702,
+        "mechanism_2.prony.etaB_0": 703.0, "mechanism_2.prony.etaS_0": 704.0,
+        "mechanism_2.prony.E_1": 711.0, "mechanism_2.prony.nu_1": 0.712,
+        "mechanism_2.prony.etaB_1": 713.0, "mechanism_2.prony.etaS_1": 714.0,
+        "mechanism_3.Y_0": 801.0, "mechanism_3.Y_c": 802.0,
+        "mechanism_3.A": 803.0, "mechanism_3.n": 804.0,
+    }
+    labels = ortho.props_label
+    assert list(labels.values()) == list(range(ortho.nprops))
+    for key, value in expected.items():
+        assert ortho.props[labels[key]] == pytest.approx(value), key

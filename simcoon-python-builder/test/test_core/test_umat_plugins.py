@@ -54,13 +54,7 @@ def test_get_umat_rejects_non_string_name():
         sim.get_umat(123)  # type: ignore[arg-type]
 
 
-def test_backend_info_supports_dataclass_and_mapping():
-    def batch(*args, **kwargs):
-        return args, kwargs
-
-    def kernel(target, name):
-        return (target, name)
-
+def test_backend_info_supports_dataclass_and_mapping_repeatedly():
     def provider_dc(*args, **kwargs):
         return args, kwargs
 
@@ -68,16 +62,12 @@ def test_backend_info_supports_dataclass_and_mapping():
         name="wp_umat",
         standard_umats={"EPICP", "ELISO"},
         devices=("cpu", "cuda"),
-        device_batch=batch,
-        point_kernel=kernel,
     )
     info = sim.umat_backend_info(provider_dc)
     assert isinstance(info, sim.UmatBackendInfo)
     assert info.name == "wp_umat"
     assert info.standard_umats == frozenset({"EPICP", "ELISO"})
     assert info.devices == ("cpu", "cuda")
-    assert info.device_batch is batch
-    assert info.point_kernel is kernel
 
     def provider_map(*args, **kwargs):
         return args, kwargs
@@ -87,8 +77,9 @@ def test_backend_info_supports_dataclass_and_mapping():
         "standard_umats": ["EPICP"],
         "devices": ["cuda"],
     }
-    mapped = sim.umat_backend_info(provider_map)
-    assert mapped == sim.UmatBackendInfo(
+    first = sim.umat_backend_info(provider_map)
+    second = sim.umat_backend_info(provider_map)
+    assert first == second == sim.UmatBackendInfo(
         name="ti_umat",
         standard_umats=frozenset({"EPICP"}),
         devices=("cuda",),
@@ -130,10 +121,10 @@ def test_standard_umat_provider_check_protects_custom_laws():
     [
         ({"name": "bad", "unknown_key": 1}, TypeError),
         ({"name": "bad", "standard_umats": "EPICP"}, TypeError),
+        ({"name": "bad", "standard_umats": (x for x in ("EPICP",))}, TypeError),
         ({"name": "bad", "devices": "cuda"}, TypeError),
+        ({"name": "bad", "devices": (x for x in ("cuda",))}, TypeError),
         ({"name": "bad", "devices": ()}, TypeError),
-        ({"name": "bad", "device_batch": 42}, TypeError),
-        ({"name": "bad", "point_kernel": 42}, TypeError),
         ({"name": ""}, ValueError),
         ("not-a-mapping", TypeError),
     ],

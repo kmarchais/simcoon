@@ -237,8 +237,8 @@ stress, state, work and tangent in Simcoon order.
 
 A provider may also attach a ``__simcoon_backend__`` attribute (a
 :class:`simcoon.UmatBackendInfo` or mapping with the same fields) listing the
-built-in ``standard_umats`` it implements and optional ``device_batch`` or
-``point_kernel`` hooks. Finite-element couplers inspect this metadata with
+built-in ``standard_umats`` it implements and its supported ``devices``.
+Finite-element couplers inspect this metadata with
 :func:`simcoon.umat_backend_info` and :func:`simcoon.is_standard_umat_provider`.
 
 Examples

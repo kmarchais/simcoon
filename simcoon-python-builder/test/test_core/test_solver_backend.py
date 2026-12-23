@@ -69,6 +69,45 @@ def test_backend_errors_never_retry_on_cpu(monkeypatch):
         run(backend=lambda **kw: {})
 
 
+@pytest.mark.parametrize(
+    "corrupt, error, match",
+    [
+        (lambda raw: {**raw, "status": 0.5}, TypeError, "integer"),
+        (lambda raw: {**raw, "status": True}, TypeError, "integer"),
+        (lambda raw: {**raw, "status": 2}, ValueError, "0 or 1"),
+        (lambda raw: {**raw, "sv_type": 2}, ValueError, "sv_type"),
+        (lambda raw: {k: v for k, v in raw.items() if k != "sigma"}, ValueError, "sigma"),
+        (lambda raw: {**raw, "sigma": raw["sigma"][:-1]}, ValueError, "sigma"),
+        (lambda raw: {**raw, "Wm": raw["Wm"][:, :3]}, ValueError, "Wm"),
+        (lambda raw: {**raw, "statev": np.zeros((len(raw["time"]), 2))}, ValueError, "statev"),
+        (lambda raw: {k: v for k, v in raw.items() if k != "Lt"}, ValueError, "Lt"),
+    ],
+)
+def test_malformed_backend_histories_are_rejected(corrupt, error, match):
+    def bad(**problem):
+        return corrupt(sim._core.solver_run(**problem))
+
+    with pytest.raises(error, match=match):
+        run(backend=bad, record_tangent=True)
+
+
+def test_aborted_partial_history_with_consistent_rows_is_accepted():
+    def partial_abort(**problem):
+        raw = sim._core.solver_run(**problem)
+        keep = 1
+        trimmed = {
+            k: (v[:keep] if isinstance(v, np.ndarray) else v)
+            for k, v in raw.items()
+        }
+        trimmed["status"] = 1
+        return trimmed
+
+    res = run(backend=partial_abort, raise_on_abort=False, record_tangent=False)
+    assert res.status == 1
+    assert len(res) == 1
+    assert res["Stress"].shape == (6, 1)
+
+
 def test_python_law_restored_after_backend_error():
     def failed(**problem):
         assert problem["umat_name"] == "PYEXT"

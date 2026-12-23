@@ -27,6 +27,74 @@ def _warn_at_start(umat_name, props, blocks):
         warnings.warn(message, RuntimeWarning, stacklevel=3)
 
 
+def _exact_int(value: Any, name: str) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"solver backend {name} must be an integer, got {value!r}")
+    return int(value)
+
+
+def _check_shape(
+    raw: dict[str, Any], key: str, expected: tuple[tuple[int, ...], ...]
+) -> None:
+    if key not in raw:
+        raise ValueError(f"solver backend result missing required field {key!r}")
+    arr = np.asarray(raw[key])
+    if arr.shape not in expected:
+        shapes = " or ".join(str(shape) for shape in expected)
+        raise ValueError(
+            f"solver backend field {key!r} has shape {arr.shape}, expected {shapes}"
+        )
+
+
+def _validate_solver_result(
+    raw: Any,
+    *,
+    nstatev: int,
+    record_tangent: bool,
+    thermomechanical: bool,
+) -> dict[str, Any]:
+    if not isinstance(raw, dict) or "status" not in raw:
+        raise TypeError("solver backend must return a history dict with a status")
+    status = _exact_int(raw["status"], "status")
+    if status not in (0, 1):
+        raise ValueError(f"solver backend status must be 0 or 1, got {status}")
+    expected_sv_type = 2 if thermomechanical else 1
+    sv_type = _exact_int(raw.get("sv_type", expected_sv_type), "sv_type")
+    if sv_type != expected_sv_type:
+        raise ValueError(
+            f"solver backend sv_type must be {expected_sv_type}, got {sv_type}"
+        )
+    if "time" not in raw:
+        raise ValueError("solver backend result missing required field 'time'")
+    time = np.asarray(raw["time"])
+    if time.ndim != 1:
+        raise ValueError(f"solver backend field 'time' must be 1D, got shape {time.shape}")
+    n = time.shape[0]
+
+    for key in ("T", "block", "cycle", "step", "inc"):
+        _check_shape(raw, key, ((n,),))
+    for key in ("sigma", "tau", "PKII", "etot", "Etot"):
+        _check_shape(raw, key, ((n, 6),))
+    _check_shape(raw, "Wm", ((n, 4),))
+    _check_shape(raw, "statev", ((n, nstatev),))
+    for key in ("F1", "R", "DR"):
+        _check_shape(raw, key, ((n, 9), (n, 3, 3)))
+
+    if sv_type == 1:
+        if record_tangent or "Lt" in raw:
+            _check_shape(raw, "Lt", ((n, 36), (n, 6, 6)))
+    else:
+        for key in ("Q", "r"):
+            _check_shape(raw, key, ((n,),))
+        _check_shape(raw, "Wt", ((n, 3),))
+        if record_tangent or "dSdE" in raw:
+            _check_shape(raw, "dSdE", ((n, 36), (n, 6, 6)))
+            _check_shape(raw, "dSdT", ((n, 6),))
+            _check_shape(raw, "drdE", ((n, 6),))
+            _check_shape(raw, "drdT", ((n,), (n, 1)))
+    return raw
+
+
 def solve(
     blocks: Union[Block, StepMeca, Sequence[Union[Block, StepMeca]]],
     umat_name: Union[str, Any, Callable],
@@ -232,8 +300,16 @@ def solve(
             record_tangent=bool(record_tangent),
             phases=phases_py,
         )
-    if backend is not None and (not isinstance(raw, dict) or "status" not in raw):
-        raise TypeError("solver backend must return a history dict with a status")
+    if backend is not None:
+        thermomechanical = any(
+            isinstance(st, StepThermomeca) for b in blocks for st in b.steps
+        )
+        raw = _validate_solver_result(
+            raw,
+            nstatev=int(nstatev),
+            record_tangent=bool(record_tangent),
+            thermomechanical=thermomechanical,
+        )
     res = SolverResults(raw, [bd["control_type"] > 1 for bd in blocks_py], corate_type)
     if raise_on_abort and res.status != 0:
         raise RuntimeError(
