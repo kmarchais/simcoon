@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import warnings
 from typing import Any, Callable, Optional, Sequence, Union
 
@@ -33,17 +34,34 @@ def _exact_int(value: Any, name: str) -> int:
     return int(value)
 
 
-def _expected_records(blocks_py: Sequence[dict[str, Any]]) -> int:
-    total = 0
-    for block in blocks_py:
-        n_inc = 0
-        for step in block["steps"]:
-            if step["mode"] == 3:
-                n_inc += int(np.asarray(step["tab_data"]).shape[0])
-            elif step.get("Dn_inc", 0.0) > 0.0:
-                n_inc += int(round(1.0 / step["Dn_inc"]))
-        total += n_inc * int(block["ncycle"])
-    return total
+def _expected_schedule(
+    blocks_py: Sequence[dict[str, Any]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    blocks_i: list[int] = []
+    cycles_i: list[int] = []
+    steps_i: list[int] = []
+    incs_i: list[int] = []
+    for b_idx, block in enumerate(blocks_py):
+        ncycle = int(block["ncycle"])
+        for cycle in range(ncycle):
+            for s_idx, step in enumerate(block["steps"]):
+                if step["mode"] == 3:
+                    n_inc = int(np.asarray(step["tab_data"]).shape[0])
+                elif step.get("Dn_inc", 0.0) > 0.0:
+                    n_inc = int(math.floor(1.0 / step["Dn_inc"] + 0.5))
+                else:
+                    n_inc = 0
+                if n_inc > 0:
+                    blocks_i.extend([b_idx] * n_inc)
+                    cycles_i.extend([cycle] * n_inc)
+                    steps_i.extend([s_idx] * n_inc)
+                    incs_i.extend(range(n_inc))
+    return (
+        np.array(blocks_i, dtype=np.int64),
+        np.array(cycles_i, dtype=np.int64),
+        np.array(steps_i, dtype=np.int64),
+        np.array(incs_i, dtype=np.int64),
+    )
 
 
 def _check_array(
@@ -80,7 +98,7 @@ def _check_array(
 def _validate_solver_result(
     raw: Any,
     *,
-    blocks_py: Sequence[dict[str, Any]],
+    schedule: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     nstatev: int,
     record_tangent: bool,
     thermomechanical: bool,
@@ -113,7 +131,8 @@ def _validate_solver_result(
             f"solver backend field 'time' must be a finite real 1D array, got shape {time.shape} dtype {time.dtype}"
         )
     n = time.shape[0]
-    expected = _expected_records(blocks_py)
+    exp_block, exp_cycle, exp_step, exp_inc = schedule
+    expected = len(exp_block)
     if status == 0 and n != expected:
         raise ValueError(
             f"solver backend returned {n} records for status=0, expected {expected}"
@@ -125,23 +144,17 @@ def _validate_solver_result(
     empty_ok = status == 1 and n == 0
 
     validated["T"] = _check_array(raw, "T", ((n,),), kind="fi")
-    block_arr = _check_array(raw, "block", ((n,),), kind="iu")
-    cycle_arr = _check_array(raw, "cycle", ((n,),), kind="iu")
-    step_arr = _check_array(raw, "step", ((n,),), kind="iu")
-    inc_arr = _check_array(raw, "inc", ((n,),), kind="iu")
-    if n > 0:
-        n_blocks = len(blocks_py)
-        if np.any(block_arr < 0) or np.any(block_arr >= n_blocks):
-            raise ValueError("solver backend 'block' indices are out of range")
-        ncycles = np.array([int(b["ncycle"]) for b in blocks_py], dtype=np.int64)
-        nsteps = np.array([len(b["steps"]) for b in blocks_py], dtype=np.int64)
-        b_idx = block_arr.astype(np.int64, copy=False)
-        if np.any(cycle_arr < 0) or np.any(cycle_arr >= ncycles[b_idx]):
-            raise ValueError("solver backend 'cycle' indices are out of range")
-        if np.any(step_arr < 0) or np.any(step_arr >= nsteps[b_idx]):
-            raise ValueError("solver backend 'step' indices are out of range")
-        if np.any(inc_arr < 0):
-            raise ValueError("solver backend 'inc' indices must be non-negative")
+    for key, exp_arr in (
+        ("block", exp_block),
+        ("cycle", exp_cycle),
+        ("step", exp_step),
+        ("inc", exp_inc),
+    ):
+        arr = _check_array(raw, key, ((n,),), kind="iu")
+        if not np.array_equal(arr.astype(np.int64, copy=False), exp_arr[:n]):
+            raise ValueError(
+                f"solver backend {key!r} indices do not match the requested schedule"
+            )
 
     for key in ("sigma", "tau", "PKII", "etot", "Etot"):
         validated[key] = _check_array(
@@ -176,6 +189,10 @@ def _validate_solver_result(
                 allow_empty_2d=(0, 36) if empty_ok else None,
             )
     else:
+        if "Lt" in raw:
+            raise ValueError(
+                "thermomechanical solver backend result must not contain 'Lt'"
+            )
         for key in ("Q", "r"):
             validated[key] = _check_array(raw, key, ((n,),), kind="fi")
         validated["Wt"] = _check_array(
@@ -404,6 +421,10 @@ def solve(
     # as readily as the dicts the binding reads.
     phases_py = None if phases is None else to_phase_dicts(phases)
 
+    # Snapshot the expected schedule and finite-strain block flags before
+    # backend execution so a backend cannot mutate blocks_py in place.
+    finite_blocks = [bd["control_type"] > 1 for bd in blocks_py]
+    schedule = _expected_schedule(blocks_py) if backend is not None else None
     run = resolve_solver_backend(backend)
     with law_ctx:
         raw = run(
@@ -420,17 +441,18 @@ def solve(
             phases=phases_py,
         )
     if backend is not None:
+        assert schedule is not None
         thermomechanical = any(
             isinstance(st, StepThermomeca) for b in blocks for st in b.steps
         )
         raw = _validate_solver_result(
             raw,
-            blocks_py=blocks_py,
+            schedule=schedule,
             nstatev=int(nstatev),
             record_tangent=bool(record_tangent),
             thermomechanical=thermomechanical,
         )
-    res = SolverResults(raw, [bd["control_type"] > 1 for bd in blocks_py], corate_type)
+    res = SolverResults(raw, finite_blocks, corate_type)
     if raise_on_abort and res.status != 0:
         raise RuntimeError(
             f"the solver aborted early after {len(res)} recorded increments "

@@ -114,6 +114,16 @@ def test_backend_errors_never_retry_on_cpu(monkeypatch):
             ValueError,
             "block",
         ),
+        (
+            lambda raw: {**raw, "inc": np.zeros_like(raw["inc"])},
+            ValueError,
+            "inc",
+        ),
+        (
+            lambda raw: {**raw, "inc": np.full_like(raw["inc"], 999)},
+            ValueError,
+            "inc",
+        ),
     ],
 )
 def test_malformed_backend_histories_are_rejected(corrupt, error, match):
@@ -122,6 +132,15 @@ def test_malformed_backend_histories_are_rejected(corrupt, error, match):
 
     with pytest.raises(error, match=match):
         run(backend=bad, record_tangent=True)
+
+
+def test_mutating_blocks_in_place_cannot_shorten_expected_history():
+    def truncate_in_place(**problem):
+        problem["blocks"].pop()
+        return sim._core.solver_run(**problem)
+
+    with pytest.raises(ValueError, match="expected 4"):
+        run(backend=truncate_in_place)
 
 
 def test_zero_increment_abort_from_native_backend_is_preserved():
@@ -197,6 +216,14 @@ def test_thermomechanical_backend_propagates_sv_type_and_validates_tangent_group
 
     with pytest.raises(ValueError, match="dSdE"):
         solve(step, "ELISO", props, 1, backend=missing_dsde, record_tangent=False)
+
+    def smuggle_lt(**problem):
+        raw = sim._core.solver_run(**problem)
+        raw["Lt"] = np.full((len(raw["time"]), 36), np.nan)
+        return raw
+
+    with pytest.raises(ValueError, match="Lt"):
+        solve(step, "ELISO", props, 1, backend=smuggle_lt, record_tangent=False)
 
 
 def test_aborted_partial_history_with_consistent_rows_is_accepted():
