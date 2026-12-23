@@ -36,19 +36,34 @@ def _exact_int(value: Any, name: str) -> int:
 
 def _expected_schedule(
     blocks_py: Sequence[dict[str, Any]],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     blocks_i: list[int] = []
     cycles_i: list[int] = []
     steps_i: list[int] = []
     incs_i: list[int] = []
+    times_f: list[float] = []
+    t_cur = 0.0
     for b_idx, block in enumerate(blocks_py):
         ncycle = int(block["ncycle"])
         for cycle in range(ncycle):
             for s_idx, step in enumerate(block["steps"]):
                 if step["mode"] == 3:
-                    n_inc = int(np.asarray(step["tab_data"]).shape[0])
+                    tab = np.asarray(step["tab_data"], dtype=np.float64)
+                    n_inc = int(tab.shape[0])
+                    if n_inc > 0 and tab.ndim == 2 and tab.shape[1] >= 1:
+                        t_vals = tab[:, 0]
+                        times_f.extend(t_vals.tolist())
+                        t_cur = float(t_vals[-1])
+                    else:
+                        times_f.extend([t_cur] * n_inc)
                 elif step.get("Dn_inc", 0.0) > 0.0:
                     n_inc = int(math.floor(1.0 / step["Dn_inc"] + 0.5))
+                    if n_inc > 0:
+                        step_time = float(step["time"])
+                        dt = step_time / n_inc
+                        for k in range(1, n_inc + 1):
+                            times_f.append(t_cur + k * dt)
+                        t_cur += step_time
                 else:
                     n_inc = 0
                 if n_inc > 0:
@@ -61,6 +76,7 @@ def _expected_schedule(
         np.array(cycles_i, dtype=np.int64),
         np.array(steps_i, dtype=np.int64),
         np.array(incs_i, dtype=np.int64),
+        np.array(times_f, dtype=np.float64),
     )
 
 
@@ -98,7 +114,7 @@ def _check_array(
 def _validate_solver_result(
     raw: Any,
     *,
-    schedule: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    schedule: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     nstatev: int,
     record_tangent: bool,
     thermomechanical: bool,
@@ -131,7 +147,7 @@ def _validate_solver_result(
             f"solver backend field 'time' must be a finite real 1D array, got shape {time.shape} dtype {time.dtype}"
         )
     n = time.shape[0]
-    exp_block, exp_cycle, exp_step, exp_inc = schedule
+    exp_block, exp_cycle, exp_step, exp_inc, exp_time = schedule
     expected = len(exp_block)
     if status == 0 and n != expected:
         raise ValueError(
@@ -141,6 +157,15 @@ def _validate_solver_result(
         raise ValueError(
             f"solver backend returned {n} records for status=1, exceeding expected {expected}"
         )
+    if n > 0:
+        time_f = np.asarray(time, dtype=np.float64)
+        exp_t = exp_time[:n]
+        t_scale = float(np.max(np.abs(exp_t)))
+        tol_t = 1e-5 * np.abs(exp_t) + 1e-12 * t_scale
+        if not np.all(np.abs(time_f - exp_t) <= tol_t):
+            raise ValueError(
+                "solver backend 'time' values do not match the requested schedule"
+            )
     empty_ok = status == 1 and n == 0
 
     validated["T"] = _check_array(raw, "T", ((n,),), kind="fi")
@@ -195,18 +220,22 @@ def _validate_solver_result(
                 )
             eigs_C = np.linalg.eigvalsh(C)
             eigs_B = np.linalg.eigvalsh(B)
-            # Match native objective_rates.cpp (simcoon::iota = 1e-12) in FP64 so
-            # derived LogStrain / LogStrainU / LogStressU fields cannot become NaN.
+            svals = np.linalg.svd(F, compute_uv=False)
+            # Match native objective_rates.cpp (simcoon::iota = 1e-12) in FP64
+            # using direct singular values (avoiding condition-number squaring
+            # in F^T F) plus a scale-invariant numerical rank check.
             if (
                 not np.isfinite(eigs_C).all()
                 or not np.isfinite(eigs_B).all()
+                or not np.isfinite(svals).all()
                 or np.any(eigs_C <= 1e-12)
                 or np.any(eigs_B <= 1e-12)
+                or np.any(svals[:, 2] <= 1e-6)
+                or np.any(svals[:, 2] <= 1e-12 * svals[:, 0])
             ):
                 raise ValueError(
-                    "solver backend field 'F1' must have C and B eigenvalues > 1e-12 for status=0"
+                    "solver backend field 'F1' must be full-rank with singular values > 1e-6 for status=0"
                 )
-            svals = np.linalg.svd(F, compute_uv=False)
             tau_max = np.max(np.abs(tau), axis=1)
             suspect = (
                 (svals[:, 2] < 1e-3)

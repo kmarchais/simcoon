@@ -310,6 +310,10 @@ def test_finite_strain_singular_or_inverted_F1_rejected_and_valid_archive_finite
             np.array([[1000.0, -2e-6, 0.0], [1000.0, 2e-6, 0.0], [0.0, 0.0, 1.0]]),
             np.float64,
         ),
+        (
+            np.array([[-78.0, 44.0, 0.0], [0.0, 107.0, -119.0], [-78.0, 151.0, -119.0]]),
+            np.float64,
+        ),
     ):
 
         def corrupt_F1(_bad=bad_F, _dtype=dtype, **problem):
@@ -363,3 +367,21 @@ def test_finite_strain_singular_or_inverted_F1_rejected_and_valid_archive_finite
     for field in ("LogStrain", "LogStrainU", "LogStressU"):
         assert np.isfinite(loaded[field]).all()
         np.testing.assert_allclose(loaded[field], ref[field], rtol=1e-12, atol=1e-12)
+
+
+def test_reversed_tabular_timestamps_are_rejected():
+    tab = np.array(
+        [
+            [0.25, 0.0005, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [1.0, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ]
+    )
+    step = StepMeca("strain", mode="tabular", tabular=tab)
+
+    def reverse_time(**problem):
+        raw = sim._core.solver_run(**problem)
+        raw["time"] = raw["time"][::-1].copy()
+        return raw
+
+    with pytest.raises(ValueError, match="time"):
+        solve(step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=reverse_time)
