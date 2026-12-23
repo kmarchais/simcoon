@@ -75,7 +75,7 @@ def _check_array(
     if key not in raw:
         raise ValueError(f"solver backend result missing required field {key!r}")
     arr = raw[key]
-    if not isinstance(arr, np.ndarray):
+    if type(arr) is not np.ndarray:
         raise TypeError(
             f"solver backend field {key!r} must be a numpy.ndarray, got {type(arr).__name__}"
         )
@@ -122,7 +122,7 @@ def _validate_solver_result(
     if "time" not in raw:
         raise ValueError("solver backend result missing required field 'time'")
     time = raw["time"]
-    if not isinstance(time, np.ndarray):
+    if type(time) is not np.ndarray:
         raise TypeError(
             f"solver backend field 'time' must be a numpy.ndarray, got {type(time).__name__}"
         )

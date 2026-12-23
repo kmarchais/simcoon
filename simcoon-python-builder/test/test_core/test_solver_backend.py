@@ -256,3 +256,34 @@ def test_python_law_restored_after_backend_error():
     with pytest.raises(RuntimeError, match="device error"):
         solve(StepMeca("strain", value=[0.0] * 6), law, backend=failed)
     assert sim.pyumat.current() is before
+
+
+def test_masked_arrays_with_hidden_nans_are_rejected_and_archive_stays_finite(tmp_path):
+    from simcoon.solver.results import SolverResults
+
+    for field in ("sigma", "time", "Lt", "block"):
+
+        def masked_backend(_field=field, **problem):
+            raw = sim._core.solver_run(**problem)
+            arr = raw[_field].copy()
+            mask = np.zeros(arr.shape, dtype=bool)
+            if _field == "block":
+                arr[0] = 999
+                mask[0] = True
+            else:
+                arr.reshape(-1)[0] = np.nan
+                mask.reshape(-1)[0] = True
+            raw[_field] = np.ma.MaskedArray(arr, mask=mask)
+            return raw
+
+        with pytest.raises(TypeError, match=field):
+            run(backend=masked_backend, record_tangent=True)
+
+    # A valid backend history saves and reloads with strictly finite values.
+    res = run(backend=lambda **problem: sim._core.solver_run(**problem), record_tangent=True)
+    archive = tmp_path / "valid_history.npz"
+    res.save(str(archive))
+    loaded = SolverResults.load(str(archive))
+    assert np.isfinite(loaded["Time"]).all()
+    assert np.isfinite(loaded["Stress"]).all()
+    assert np.isfinite(loaded["TangentMatrix"]).all()
