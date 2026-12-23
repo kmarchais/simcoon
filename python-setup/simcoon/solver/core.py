@@ -179,7 +179,8 @@ def _validate_solver_result(
             allow_empty_2d=(0, 9) if empty_ok else None,
         )
     if status == 0 and n > 0:
-        F = validated["F1"].reshape(n, 3, 3)
+        F = np.asarray(validated["F1"], dtype=np.float64).reshape(n, 3, 3)
+        tau = np.asarray(validated["tau"], dtype=np.float64)
         with np.errstate(over="ignore", under="ignore", invalid="ignore"):
             det_F = np.linalg.det(F)
             if not np.isfinite(det_F).all() or np.any(det_F <= 0.0):
@@ -187,23 +188,52 @@ def _validate_solver_result(
                     "solver backend field 'F1' must have positive finite determinants for status=0"
                 )
             C = np.matmul(np.swapaxes(F, 1, 2), F)
-            if not np.isfinite(C).all():
+            B = np.matmul(F, np.swapaxes(F, 1, 2))
+            if not (np.isfinite(C).all() and np.isfinite(B).all()):
                 raise ValueError(
-                    "solver backend field 'F1' must define a finite stretch tensor for status=0"
+                    "solver backend field 'F1' must define finite stretch tensors for status=0"
                 )
-            eigs = np.linalg.eigvalsh(C)
-            # Match native objective_rates.cpp (simcoon::iota = 1e-12) so derived
-            # LogStrain / LogStrainU / LogStressU fields cannot turn into NaNs.
-            if not np.isfinite(eigs).all() or np.any(eigs <= 1e-12):
+            eigs_C = np.linalg.eigvalsh(C)
+            eigs_B = np.linalg.eigvalsh(B)
+            # Match native objective_rates.cpp (simcoon::iota = 1e-12) in FP64 so
+            # derived LogStrain / LogStrainU / LogStressU fields cannot become NaN.
+            if (
+                not np.isfinite(eigs_C).all()
+                or not np.isfinite(eigs_B).all()
+                or np.any(eigs_C <= 1e-12)
+                or np.any(eigs_B <= 1e-12)
+            ):
                 raise ValueError(
-                    "solver backend field 'F1' must have C = F^T F eigenvalues > 1e-12 for status=0"
+                    "solver backend field 'F1' must have C and B eigenvalues > 1e-12 for status=0"
                 )
-            t = 0.5 * np.log(eigs[:, 2] / eigs[:, 0])
-            kappa_min = np.where(t > 1e-4, t / np.sinh(t), 1.0)
-            tau_max = np.max(np.abs(validated["tau"]), axis=1)
-            if np.any(kappa_min <= 0.0) or not np.isfinite(tau_max / kappa_min).all():
+            svals = np.linalg.svd(F, compute_uv=False)
+            tau_max = np.max(np.abs(tau), axis=1)
+            suspect = (
+                (svals[:, 2] < 1e-3)
+                | (svals[:, 0] > 1e3)
+                | (tau_max > 1e290)
+                | (eigs_C[:, 0] <= 1e-10)
+                | (eigs_B[:, 0] <= 1e-10)
+            )
+        for k in np.flatnonzero(suspect):
+            F_k = np.asfortranarray(F[k], dtype=np.float64)
+            FT_k = np.asfortranarray(F[k].T, dtype=np.float64)
+            tau_k = np.asfortranarray(tau[k], dtype=np.float64)
+            try:
+                eps_v = _core.Log_strain(F_k, voigt_form=True)
+                eps_u = _core.Log_strain(FT_k, voigt_form=True)
+                sig_u = _core.stress_convert(tau_k, F_k, "Kirchoff2LogStressU")
+            except Exception as exc:
                 raise ValueError(
-                    "solver backend field 'F1' stretch ratio overflows stress conversion for status=0"
+                    f"solver backend record {k} fails native finite-strain conversion"
+                ) from exc
+            if not (
+                np.isfinite(eps_v).all()
+                and np.isfinite(eps_u).all()
+                and np.isfinite(sig_u).all()
+            ):
+                raise ValueError(
+                    f"solver backend record {k} produces non-finite derived strain or stress"
                 )
 
     if sv_type == 1:

@@ -299,21 +299,26 @@ def test_finite_strain_singular_or_inverted_F1_rejected_and_valid_archive_finite
         control_type="green_lagrange",
     )
 
-    for bad_F in (
-        np.zeros((3, 3)),
-        np.diag([-1.0, 1.0, 1.0]),
-        np.diag([1e-7, 1.0, 1.0]),
-        np.diag([1e-6, 1.0, 1.0]),
-        np.diag([1e-200, 1e-200, 1e200]),
+    for bad_F, dtype in (
+        (np.zeros((3, 3)), np.float64),
+        (np.diag([-1.0, 1.0, 1.0]), np.float64),
+        (np.diag([1e-7, 1.0, 1.0]), np.float64),
+        (np.diag([1e-6, 1.0, 1.0]), np.float64),
+        (np.diag([1e-200, 1e-200, 1e200]), np.float64),
+        (np.array([[1.0, 0.1, 0.0], [0.0, 1e-7, 0.0], [0.0, 0.0, 1.0]]), np.float32),
+        (
+            np.array([[1000.0, -2e-6, 0.0], [1000.0, 2e-6, 0.0], [0.0, 0.0, 1.0]]),
+            np.float64,
+        ),
     ):
 
-        def corrupt_F1(_bad=bad_F, **problem):
+        def corrupt_F1(_bad=bad_F, _dtype=dtype, **problem):
             raw = sim._core.solver_run(**problem)
-            raw["F1"] = raw["F1"].copy()
-            raw["F1"][0] = _bad.ravel()
+            raw["F1"] = raw["F1"].astype(_dtype, copy=True)
+            raw["F1"][0] = _bad.astype(_dtype).ravel()
             return raw
 
-        with pytest.raises(ValueError, match="F1"):
+        with pytest.raises(ValueError, match="F1|conversion|non-finite"):
             solve(
                 [block],
                 "ELISO",
@@ -322,6 +327,25 @@ def test_finite_strain_singular_or_inverted_F1_rejected_and_valid_archive_finite
                 kinematic_form="total",
                 backend=corrupt_F1,
             )
+
+    # Identity F with extreme shear stress overflowing Kirchoff2LogStressU must fail.
+    def overflow_tau(**problem):
+        raw = sim._core.solver_run(**problem)
+        raw["F1"] = raw["F1"].copy()
+        raw["F1"][0] = np.eye(3).ravel()
+        raw["tau"] = raw["tau"].copy()
+        raw["tau"][0, 3] = 1e308
+        return raw
+
+    with pytest.raises(ValueError, match="non-finite|conversion"):
+        solve(
+            [block],
+            "ELISO",
+            props,
+            1,
+            kinematic_form="total",
+            backend=overflow_tau,
+        )
 
     # A valid finite-strain backend history saves and reloads without NaNs in derived fields.
     ref = solve([block], "ELISO", props, 1, kinematic_form="total")
