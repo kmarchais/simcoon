@@ -186,10 +186,24 @@ def _validate_solver_result(
                 raise ValueError(
                     "solver backend field 'F1' must have positive finite determinants for status=0"
                 )
-            B = np.matmul(F, np.swapaxes(F, 1, 2))
-            if not np.isfinite(B).all() or np.any(np.linalg.eigvalsh(B) <= 0.0):
+            C = np.matmul(np.swapaxes(F, 1, 2), F)
+            if not np.isfinite(C).all():
                 raise ValueError(
-                    "solver backend field 'F1' must define a finite positive definite stretch for status=0"
+                    "solver backend field 'F1' must define a finite stretch tensor for status=0"
+                )
+            eigs = np.linalg.eigvalsh(C)
+            # Match native objective_rates.cpp (simcoon::iota = 1e-12) so derived
+            # LogStrain / LogStrainU / LogStressU fields cannot turn into NaNs.
+            if not np.isfinite(eigs).all() or np.any(eigs <= 1e-12):
+                raise ValueError(
+                    "solver backend field 'F1' must have C = F^T F eigenvalues > 1e-12 for status=0"
+                )
+            t = 0.5 * np.log(eigs[:, 2] / eigs[:, 0])
+            kappa_min = np.where(t > 1e-4, t / np.sinh(t), 1.0)
+            tau_max = np.max(np.abs(validated["tau"]), axis=1)
+            if np.any(kappa_min <= 0.0) or not np.isfinite(tau_max / kappa_min).all():
+                raise ValueError(
+                    "solver backend field 'F1' stretch ratio overflows stress conversion for status=0"
                 )
 
     if sv_type == 1:

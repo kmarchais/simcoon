@@ -302,6 +302,8 @@ def test_finite_strain_singular_or_inverted_F1_rejected_and_valid_archive_finite
     for bad_F in (
         np.zeros((3, 3)),
         np.diag([-1.0, 1.0, 1.0]),
+        np.diag([1e-7, 1.0, 1.0]),
+        np.diag([1e-6, 1.0, 1.0]),
         np.diag([1e-200, 1e-200, 1e200]),
     ):
 
