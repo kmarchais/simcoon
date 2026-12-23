@@ -287,3 +287,53 @@ def test_masked_arrays_with_hidden_nans_are_rejected_and_archive_stays_finite(tm
     assert np.isfinite(loaded["Time"]).all()
     assert np.isfinite(loaded["Stress"]).all()
     assert np.isfinite(loaded["TangentMatrix"]).all()
+
+
+def test_finite_strain_singular_or_inverted_F1_rejected_and_valid_archive_finite(tmp_path):
+    from simcoon.solver import Block
+    from simcoon.solver.results import SolverResults
+
+    props = [210000.0, 0.3, 0.0]
+    block = Block(
+        [StepMeca("strain", value=[0.1, 0.0, 0.0, 0.0, 0.0, 0.0], ninc=2)],
+        control_type="green_lagrange",
+    )
+
+    for bad_F in (
+        np.zeros((3, 3)),
+        np.diag([-1.0, 1.0, 1.0]),
+        np.diag([1e-200, 1e-200, 1e200]),
+    ):
+
+        def corrupt_F1(_bad=bad_F, **problem):
+            raw = sim._core.solver_run(**problem)
+            raw["F1"] = raw["F1"].copy()
+            raw["F1"][0] = _bad.ravel()
+            return raw
+
+        with pytest.raises(ValueError, match="F1"):
+            solve(
+                [block],
+                "ELISO",
+                props,
+                1,
+                kinematic_form="total",
+                backend=corrupt_F1,
+            )
+
+    # A valid finite-strain backend history saves and reloads without NaNs in derived fields.
+    ref = solve([block], "ELISO", props, 1, kinematic_form="total")
+    res = solve(
+        [block],
+        "ELISO",
+        props,
+        1,
+        kinematic_form="total",
+        backend=lambda **problem: sim._core.solver_run(**problem),
+    )
+    archive = tmp_path / "finite_history.npz"
+    res.save(str(archive))
+    loaded = SolverResults.load(str(archive))
+    for field in ("LogStrain", "LogStrainU", "LogStressU"):
+        assert np.isfinite(loaded[field]).all()
+        np.testing.assert_allclose(loaded[field], ref[field], rtol=1e-12, atol=1e-12)

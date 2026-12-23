@@ -178,6 +178,19 @@ def _validate_solver_result(
             kind="fi",
             allow_empty_2d=(0, 9) if empty_ok else None,
         )
+    if status == 0 and n > 0:
+        F = validated["F1"].reshape(n, 3, 3)
+        with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+            det_F = np.linalg.det(F)
+            if not np.isfinite(det_F).all() or np.any(det_F <= 0.0):
+                raise ValueError(
+                    "solver backend field 'F1' must have positive finite determinants for status=0"
+                )
+            B = np.matmul(F, np.swapaxes(F, 1, 2))
+            if not np.isfinite(B).all() or np.any(np.linalg.eigvalsh(B) <= 0.0):
+                raise ValueError(
+                    "solver backend field 'F1' must define a finite positive definite stretch for status=0"
+                )
 
     if sv_type == 1:
         if record_tangent or "Lt" in raw:
