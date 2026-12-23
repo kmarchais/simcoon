@@ -44,13 +44,10 @@ def _expected_schedule(
     steps_i: list[int] = []
     incs_i: list[int] = []
     times_f: list[float] = []
-    accum_to_tab: list[bool] = []
-    # Incremental Neumaier compensated sum keeps O(1) work per step while
-    # avoiding multi-step floating-point drift (e.g. 0.7 + 0.1 vs 0.8).
-    t_sum = 0.0
-    t_comp = 0.0
-    t_cur = 0.0
-    prev_was_accum = False
+    # The native solver accumulates each dt. A tabular step may start at
+    # either that FP64 endpoint or the compensated sum of step durations.
+    shared_endpoints: list[int] = []
+    t_seq = t_sum = t_comp = 0.0
     for b_idx, block in enumerate(blocks_py):
         ncycle = int(block["ncycle"])
         control_type = int(block.get("control_type", 1))
@@ -61,17 +58,14 @@ def _expected_schedule(
                     n_inc = int(tab.shape[0])
                     if n_inc > 0 and tab.ndim == 2 and tab.shape[1] >= 1:
                         t_vals = tab[:, 0]
+                        if times_f and t_vals[0] == t_sum + t_comp:
+                            shared_endpoints.append(len(times_f))
                         times_f.extend(t_vals.tolist())
-                        t_cur = float(t_vals[-1])
-                        t_sum = t_cur
+                        t_seq = float(t_vals[-1])
+                        t_sum = t_seq
                         t_comp = 0.0
                     else:
-                        times_f.extend([t_cur] * n_inc)
-                    if n_inc > 0:
-                        accum_to_tab.append(prev_was_accum)
-                        if n_inc > 1:
-                            accum_to_tab.extend([False] * (n_inc - 1))
-                        prev_was_accum = False
+                        times_f.extend([t_seq] * n_inc)
                 elif step.get("Dn_inc", 0.0) > 0.0:
                     n_inc = math.floor(1.0 / step["Dn_inc"] + 0.5)
                     if n_inc > 0:
@@ -82,23 +76,20 @@ def _expected_schedule(
                         else:
                             t_comp += (step_time - next_sum) + t_sum
                         t_sum = next_sum
-                        t_end = t_sum + t_comp
-                        if control_type >= 5 and int(step["mode"]) == 2:
+                        sin_kin = control_type >= 5 and int(step["mode"]) == 2
+                        buf = np.empty(n_inc + 1, dtype=np.float64)
+                        buf[0] = t_seq
+                        if sin_kin:
                             # Geodesic sinusoidal time weighting (step_meca.cpp).
                             k = np.arange(1, n_inc + 1, dtype=np.float64)
                             w = np.cos(math.pi + k * 2.0 * math.pi / (n_inc + 1)) + 1.0
-                            dts = (w / float(w.sum())) * step_time
-                            step_t = t_cur + np.cumsum(dts)
-                            step_t[-1] = t_end
-                            times_f.extend(step_t.tolist())
+                            w = w * (n_inc / float(np.sum(w)))
+                            buf[1:] = (w / float(np.sum(w))) * step_time
                         else:
-                            dt = step_time / n_inc
-                            for k in range(1, n_inc):
-                                times_f.append(t_cur + k * dt)
-                            times_f.append(t_end)
-                        t_cur = t_end
-                        accum_to_tab.extend([False] * n_inc)
-                        prev_was_accum = True
+                            buf[1:] = step_time / n_inc
+                        np.cumsum(buf, out=buf)
+                        times_f.extend(buf[1:].tolist())
+                        t_seq = float(buf[-1])
                 else:
                     n_inc = 0
                 if n_inc > 0:
@@ -106,13 +97,17 @@ def _expected_schedule(
                     cycles_i.extend([cycle] * n_inc)
                     steps_i.extend([s_idx] * n_inc)
                     incs_i.extend(range(n_inc))
+    times = np.asarray(times_f, dtype=np.float64)
+    must_advance = np.zeros(times.size, dtype=bool)
+    must_advance[1:] = times[1:] > times[:-1]
+    must_advance[shared_endpoints] = False
     return (
         np.array(blocks_i, dtype=np.int64),
         np.array(cycles_i, dtype=np.int64),
         np.array(steps_i, dtype=np.int64),
         np.array(incs_i, dtype=np.int64),
-        np.array(times_f, dtype=np.float64),
-        np.array(accum_to_tab, dtype=bool),
+        times,
+        must_advance,
     )
 
 
@@ -185,7 +180,7 @@ def _validate_solver_result(
             f"solver backend field 'time' must be a finite real 1D array, got shape {time.shape} dtype {time.dtype}"
         )
     n = time.shape[0]
-    exp_block, exp_cycle, exp_step, exp_inc, exp_time, exp_accum_to_tab = schedule
+    exp_block, exp_cycle, exp_step, exp_inc, exp_time, exp_must_advance = schedule
     expected = len(exp_block)
     if status == 0 and n != expected:
         raise ValueError(
@@ -208,13 +203,8 @@ def _validate_solver_result(
                 "solver backend 'time' values violate chronological order"
             )
         if n > 1:
-            exp_dt = np.diff(exp_t)
-            boundary_ulp = 16.0 * np.spacing(
-                np.maximum(np.abs(exp_t[:-1]), np.abs(exp_t[1:]))
-            )
-            strict_eps = np.where(exp_accum_to_tab[1:n], boundary_ulp, 0.0)
             if np.any(time[1:] < time[:-1]) or np.any(
-                (exp_dt > strict_eps) & (time[1:] <= time[:-1])
+                exp_must_advance[1:n] & (time[1:] <= time[:-1])
             ):
                 raise ValueError(
                     "solver backend 'time' values violate chronological order"

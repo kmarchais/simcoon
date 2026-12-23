@@ -646,3 +646,34 @@ def test_sinusoidal_step_boundary_and_local_time_tolerance():
 
         with pytest.raises(ValueError, match="chronological"):
             solve(close_step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=collapse_time)
+
+
+def test_native_accumulation_and_distinct_tabular_boundary():
+    from simcoon.solver import Block
+
+    def path(duration, count, start):
+        controls = ["E", "S", "S", "S", "S", "S"]
+        ramp = StepMeca(
+            controls, value=[0.001, 0, 0, 0, 0, 0], time=duration, ninc=count
+        )
+        table = np.array([[start, 0.002, 0.0, 0.0, 0.0, 0.0, 0.0]])
+        hold = StepMeca(controls, mode="tabular", tabular=table)
+        return [Block([ramp, hold], control_type="small_strain")]
+
+    props = [70000.0, 0.3, 0.0]
+    endpoint = np.cumsum(np.full(500, 0.1))[-1]
+    blocks = path(50.0, 500, endpoint)
+    reference = solve(blocks, "ELISO", props, 1)
+    result = solve(blocks, "ELISO", props, 1, backend=sim._core.solver_run)
+    np.testing.assert_array_equal(result["Time"], reference["Time"])
+    np.testing.assert_array_equal(result["Time"][-2:], [endpoint, endpoint])
+
+    def collapse_boundary(**problem):
+        raw = sim._core.solver_run(**problem)
+        raw["time"] = np.ones(2)
+        return raw
+
+    for offset in (1, 16):
+        blocks = path(1.0, 1, 1.0 + offset * np.spacing(1.0))
+        with pytest.raises(ValueError, match="chronological"):
+            solve(blocks, "ELISO", props, 1, backend=collapse_boundary)
