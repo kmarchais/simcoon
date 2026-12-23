@@ -34,6 +34,7 @@ from typing import Callable, Optional
 import numpy as np
 
 import simcoon._core as _core
+from simcoon.backends import get_umat
 
 #: UMAT name under which the registered Python law is dispatched by the C++ code.
 UMAT_NAME = "PYEXT"
@@ -217,5 +218,5 @@ def registered(umat):
 
 __all__ = [
     "UMAT_NAME", "PythonUMAT", "StepCut", "registered", "register", "unregister",
-    "current",
+    "current", "get_umat",
 ]

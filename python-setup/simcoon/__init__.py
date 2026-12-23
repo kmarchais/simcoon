@@ -16,7 +16,12 @@ from simcoon import modular
 # existing function attribute without importing the subpackage.
 import simcoon.solver
 # Constitutive laws written in Python, served to the C++ solver under 'PYEXT'
-from simcoon.pyumat import PythonUMAT, StepCut, registered
+from simcoon.pyumat import PythonUMAT, StepCut, get_umat, registered
+from simcoon.backends import (
+    UmatBackendInfo,
+    is_standard_umat_provider,
+    umat_backend_info,
+)
 from simcoon.__version__ import __version__
 from simcoon.rotation import Rotation  # override _CppRotation from star-import
 from simcoon.solver.micromechanics import L_eff  # override _core.L_eff: Rotation + phase objects
