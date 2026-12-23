@@ -1560,6 +1560,7 @@ class ModularMaterial:
         self._elasticity = elasticity
         self._mechanisms = list(mechanisms)
         self._props: NDArray[np.float64] | None = None
+        self._labels: Tuple[dict[str, int], dict[str, int | slice]] | None = None
 
     @property
     def elasticity(self) -> Elasticity:
@@ -1628,6 +1629,264 @@ class ModularMaterial:
     def nprops(self) -> int:
         """Total number of material properties."""
         return len(self.props)
+
+    @property
+    def is_isotropic(self) -> bool:
+        """Whether both elasticity and all yield criteria are isotropic."""
+        el = self._elasticity
+        if isinstance(el, IsotropicElasticity):
+            elastic_isotropic = True
+        elif isinstance(el, _HyperInvariantsElasticity):
+            elastic_isotropic = not isinstance(el, HolzapfelElasticity)
+        else:
+            elastic_isotropic = False
+        if not elastic_isotropic:
+            return False
+        anisotropic_yields = (HillYield, DFAYield, AnisotropicYield)
+        return not any(
+            isinstance(mech, Plasticity)
+            and isinstance(mech.yield_criterion, anisotropic_yields)
+            for mech in self._mechanisms
+        )
+
+    def _build_labels(self) -> Tuple[dict[str, int], dict[str, int | slice]]:
+        """Build collision-free property and state-variable index maps."""
+        if self._labels is not None:
+            return self._labels
+
+        props_label: dict[str, int] = {}
+        prop_index = 0
+
+        def add_props(prefix: str, names: Sequence[str]) -> None:
+            nonlocal prop_index
+            for name in names:
+                props_label[f"{prefix}.{name}"] = prop_index
+                prop_index += 1
+
+        add_props("elasticity", ["type"])
+        el = self._elasticity
+        if isinstance(el, IsotropicElasticity):
+            elastic_names: List[str] = ["convention", "C1", "C2", "alpha"]
+        elif isinstance(el, CubicElasticity):
+            elastic_names = ["convention", "C1", "C2", "C3", "alpha"]
+        elif isinstance(el, TransverseIsotropicElasticity):
+            elastic_names = [
+                "convention",
+                "EL",
+                "ET",
+                "nuTL",
+                "nuTT",
+                "GLT",
+                "alpha_L",
+                "alpha_T",
+                "axis",
+            ]
+        elif isinstance(el, OrthotropicElasticity):
+            elastic_names = [
+                "convention",
+                "C1",
+                "C2",
+                "C3",
+                "C4",
+                "C5",
+                "C6",
+                "C7",
+                "C8",
+                "C9",
+                "alpha1",
+                "alpha2",
+                "alpha3",
+            ]
+        elif isinstance(el, _HyperInvariantsElasticity):
+            if isinstance(el, SwansonElasticity):
+                pot_names = ["n_terms", "kappa"] + [
+                    f"{comp}_{idx}"
+                    for idx in range(len(el.terms))
+                    for comp in ("A", "B", "alpha", "beta")
+                ]
+            elif isinstance(el, HolzapfelElasticity):
+                n_fam = el.directions.shape[1]
+                pot_names = (
+                    ["C10", "k1", "k2", "kappa_d", "n_fibres"]
+                    + [
+                        f"a0_{idx}_{axis}"
+                        for idx in range(n_fam)
+                        for axis in ("x", "y", "z")
+                    ]
+                    + ["kappa"]
+                )
+            else:
+                pot_names = [
+                    f.name
+                    for f in fields(el)
+                    if f.name not in ("alpha", "volumetric", "omega")
+                ]
+            elastic_names = (
+                ["potential", "n_params"]
+                + pot_names
+                + ["volumetric", "alpha", "omega"]
+            )
+        else:
+            raise TypeError(
+                f"unsupported modular elasticity {type(el).__name__!r}"
+            )
+        add_props("elasticity", elastic_names)
+        add_props("mechanisms", ["count"])
+
+        statev_label: dict[str, int | slice] = {"T_init": 0}
+        state_index = 1
+        yield_names = {
+            VonMisesYield: [],
+            TrescaYield: [],
+            DruckerYield: ["b", "n"],
+            HillYield: ["F", "G", "H", "L", "M", "N"],
+            DFAYield: ["F", "G", "H", "L", "M", "N", "K"],
+            AnisotropicYield: [
+                "P11",
+                "P22",
+                "P33",
+                "P12",
+                "P13",
+                "P23",
+                "P44",
+                "P55",
+                "P66",
+            ],
+        }
+        for mech_index, mech in enumerate(self._mechanisms):
+            prefix = f"mechanism_{mech_index}"
+            add_props(prefix, ["type"])
+
+            if isinstance(mech, Plasticity):
+                add_props(
+                    prefix,
+                    [
+                        "yield_type",
+                        "isotropic_hardening_type",
+                        "kinematic_hardening_type",
+                        "n_isotropic_terms",
+                        "n_kinematic_terms",
+                        "sigma_Y",
+                    ],
+                )
+                add_props(f"{prefix}.yield", yield_names[type(mech.yield_criterion)])
+
+                iso = mech.isotropic_hardening
+                if isinstance(iso, NoIsotropicHardening):
+                    iso_names: List[str] = []
+                elif isinstance(iso, LinearIsotropicHardening):
+                    iso_names = ["H"]
+                elif isinstance(iso, PowerLawHardening):
+                    iso_names = ["k", "m"]
+                elif isinstance(iso, VoceHardening):
+                    iso_names = ["Q", "b"]
+                elif isinstance(iso, CombinedVoceHardening):
+                    iso_names = [
+                        f"{comp}_{idx}"
+                        for idx in range(len(iso.terms))
+                        for comp in ("Q", "b")
+                    ]
+                elif isinstance(iso, JohnsonCookHardening):
+                    iso_names = ["B", "n", "C", "pdot0", "m", "T_ref", "T_melt"]
+                else:
+                    raise TypeError(
+                        "unsupported modular isotropic hardening "
+                        f"{type(iso).__name__!r}"
+                    )
+                add_props(f"{prefix}.isotropic_hardening", iso_names)
+
+                kin = mech.kinematic_hardening
+                if isinstance(kin, NoKinematicHardening):
+                    kin_names: List[str] = []
+                elif isinstance(kin, PragerHardening):
+                    kin_names = ["C"]
+                elif isinstance(kin, ArmstrongFrederickHardening):
+                    kin_names = ["C", "D"]
+                elif isinstance(kin, ChabocheHardening):
+                    kin_names = [
+                        f"{comp}_{idx}"
+                        for idx in range(len(kin.terms))
+                        for comp in ("C", "D")
+                    ]
+                else:
+                    raise TypeError(
+                        "unsupported modular kinematic hardening "
+                        f"{type(kin).__name__!r}"
+                    )
+                add_props(f"{prefix}.kinematic_hardening", kin_names)
+
+                statev_label[f"{prefix}.p"] = state_index
+                state_index += 1
+                statev_label[f"{prefix}.EP"] = slice(state_index, state_index + 6)
+                state_index += 6
+                for idx in range(kin.num_backstresses):
+                    statev_label[f"{prefix}.a_{idx}"] = slice(
+                        state_index, state_index + 6
+                    )
+                    state_index += 6
+                if isinstance(iso, JohnsonCookHardening):
+                    statev_label[f"{prefix}.pdot"] = state_index
+                    state_index += 1
+
+            elif isinstance(mech, Viscoelasticity):
+                add_props(prefix, ["n_prony"])
+                add_props(
+                    f"{prefix}.prony",
+                    [
+                        f"{comp}_{idx}"
+                        for idx in range(len(mech.terms))
+                        for comp in ("E", "nu", "etaB", "etaS")
+                    ],
+                )
+                for idx in range(len(mech.terms)):
+                    statev_label[f"{prefix}.v_{idx}"] = state_index
+                    state_index += 1
+                    statev_label[f"{prefix}.EV_{idx}"] = slice(
+                        state_index, state_index + 6
+                    )
+                    state_index += 6
+
+            elif isinstance(mech, Damage):
+                damage_names = ["damage_type", "Y_0", "Y_c"]
+                if mech.damage_type == DamageType.EXPONENTIAL:
+                    damage_names.append("A")
+                elif mech.damage_type == DamageType.POWER_LAW:
+                    damage_names.append("n")
+                elif mech.damage_type == DamageType.WEIBULL:
+                    damage_names.extend(["A", "n"])
+                add_props(prefix, damage_names)
+                statev_label[f"{prefix}.D"] = state_index
+                state_index += 1
+                statev_label[f"{prefix}.Y_max"] = state_index
+                state_index += 1
+            else:
+                raise TypeError(
+                    f"unsupported modular mechanism {type(mech).__name__!r}"
+                )
+
+        if prop_index != self.nprops:
+            raise RuntimeError(
+                "generated modular property labels do not match props layout "
+                f"({prop_index} != {self.nprops})"
+            )
+        if state_index != self.nstatev:
+            raise RuntimeError(
+                "generated modular state labels do not match statev layout "
+                f"({state_index} != {self.nstatev})"
+            )
+
+        self._labels = (props_label, statev_label)
+        return self._labels
+
+    @property
+    def props_label(self) -> dict[str, int]:
+        """Mapping from canonical property name to its index in :attr:`props`."""
+        return dict(self._build_labels()[0])
+
+    @property
+    def statev_label(self) -> dict[str, int | slice]:
+        """Mapping from canonical state-variable name to its index or slice."""
+        return dict(self._build_labels()[1])
 
     def __repr__(self) -> str:
         mechs = ", ".join(m.__class__.__name__ for m in self._mechanisms)
