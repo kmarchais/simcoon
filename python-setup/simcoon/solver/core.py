@@ -42,6 +42,7 @@ def _expected_schedule(
     steps_i: list[int] = []
     incs_i: list[int] = []
     times_f: list[float] = []
+    t_terms: list[float] = []
     t_cur = 0.0
     for b_idx, block in enumerate(blocks_py):
         ncycle = int(block["ncycle"])
@@ -55,13 +56,15 @@ def _expected_schedule(
                         t_vals = tab[:, 0]
                         times_f.extend(t_vals.tolist())
                         t_cur = float(t_vals[-1])
+                        t_terms = [t_cur]
                     else:
                         times_f.extend([t_cur] * n_inc)
                 elif step.get("Dn_inc", 0.0) > 0.0:
                     n_inc = math.floor(1.0 / step["Dn_inc"] + 0.5)
                     if n_inc > 0:
                         step_time = float(step["time"])
-                        t_end = t_cur + step_time
+                        t_terms.append(step_time)
+                        t_end = math.fsum(t_terms)
                         if control_type >= 5 and int(step["mode"]) == 2:
                             # Geodesic sinusoidal time weighting (step_meca.cpp).
                             k = np.arange(1, n_inc + 1, dtype=np.float64)
@@ -177,16 +180,16 @@ def _validate_solver_result(
             raise ValueError(
                 "solver backend 'time' values do not match the requested schedule"
             )
-        if (exp_t[0] > 0.0 and time_f[0] <= 0.0) or (
-            exp_t[0] >= 0.0 and time_f[0] < 0.0
-        ):
+        if np.any(time < 0) or (exp_t[0] > 0.0 and time[0] <= 0):
             raise ValueError(
                 "solver backend 'time' values violate chronological order"
             )
         if n > 1:
             exp_dt = np.diff(exp_t)
-            got_dt = np.diff(time_f)
-            if np.any(got_dt < 0.0) or np.any((exp_dt > 0.0) & (got_dt <= 0.0)):
+            strict_eps = 1e-12 * np.maximum(np.abs(exp_t[:-1]), np.abs(exp_t[1:]))
+            if np.any(time[1:] < time[:-1]) or np.any(
+                (exp_dt > strict_eps) & (time[1:] <= time[:-1])
+            ):
                 raise ValueError(
                     "solver backend 'time' values violate chronological order"
                 )

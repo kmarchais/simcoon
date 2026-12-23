@@ -529,3 +529,88 @@ def test_sinusoidal_step_boundary_and_local_time_tolerance():
 
     with pytest.raises(ValueError, match="schedule"):
         solve(mixed_step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=bad_early_time)
+
+    # 4) Multi-step accumulated rounding (0.7 + 0.1 vs 0.7 + 0.05 + 0.05 = 0.8)
+    # followed by a tabular step at t=0.8 must accept exact native histories for
+    # both linear and sinusoidal loading under strain and F control.
+    strain_tab = np.array([[0.8, 0.002, 0.0, 0.0, 0.0, 0.0, 0.0]])
+    f_tab_08 = np.array([[0.8, 1.05, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]])
+    for mode in ("linear", "sinusoidal"):
+        blk_strain = Block(
+            [
+                StepMeca(["E", "S", "S", "S", "S", "S"], value=[0.001, 0, 0, 0, 0, 0], time=0.7, ninc=1, mode=mode),
+                StepMeca(["E", "S", "S", "S", "S", "S"], value=[0.002, 0, 0, 0, 0, 0], time=0.1, ninc=2, mode=mode),
+                StepMeca(["E", "S", "S", "S", "S", "S"], mode="tabular", tabular=strain_tab),
+            ],
+            control_type="small_strain",
+        )
+        got_s = solve(
+            [blk_strain],
+            "ELISO",
+            [70000.0, 0.3, 0.0],
+            1,
+            backend=lambda **problem: sim._core.solver_run(**problem),
+        )
+        np.testing.assert_allclose(got_s["Time"], [0.7, 0.75, 0.8, 0.8], atol=1e-14)
+
+        blk_f = Block(
+            [
+                StepMeca("F", value=F_target, time=0.7, ninc=1, mode=mode),
+                StepMeca("F", value=F_target, time=0.1, ninc=2, mode=mode),
+                StepMeca("F", mode="tabular", tabular=f_tab_08),
+            ],
+            control_type="F",
+        )
+        got_f = solve(
+            [blk_f],
+            "ELISO",
+            [70000.0, 0.3, 0.0],
+            1,
+            backend=lambda **problem: sim._core.solver_run(**problem),
+        )
+        np.testing.assert_allclose(got_f["Time"], [0.7, 0.75, 0.8, 0.8], atol=1e-14)
+
+    # 5) Negative initial tabular timestamp is rejected even if echoed by a backend.
+    neg_tab = np.array([[-0.2, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0]])
+    neg_step = StepMeca(["E", "S", "S", "S", "S", "S"], mode="tabular", tabular=neg_tab)
+
+    def echo_negative(**problem):
+        raw = sim._core.solver_run(
+            **{
+                **problem,
+                "blocks": [
+                    {
+                        **problem["blocks"][0],
+                        "steps": [
+                            {
+                                **problem["blocks"][0]["steps"][0],
+                                "tab_data": np.array([[0.2, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0]]),
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        raw["time"] = np.array([-0.2], dtype=np.float64)
+        return raw
+
+    with pytest.raises(ValueError, match="chronological"):
+        solve(neg_step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=echo_negative)
+
+    # 6) Reversed int64 timestamps that collapse to equal float64 values are rejected.
+    big_t = float(9007199254740992)
+    big_tab = np.array(
+        [
+            [big_t, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [big_t, 0.002, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ]
+    )
+    big_step = StepMeca(["E", "S", "S", "S", "S", "S"], mode="tabular", tabular=big_tab)
+
+    def reversed_int64_time(**problem):
+        raw = sim._core.solver_run(**problem)
+        raw["time"] = np.array([9007199254740993, 9007199254740992], dtype=np.int64)
+        return raw
+
+    with pytest.raises(ValueError, match="chronological"):
+        solve(big_step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=reversed_int64_time)
