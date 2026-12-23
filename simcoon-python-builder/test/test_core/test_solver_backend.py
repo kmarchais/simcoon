@@ -614,3 +614,35 @@ def test_sinusoidal_step_boundary_and_local_time_tolerance():
 
     with pytest.raises(ValueError, match="chronological"):
         solve(big_step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=reversed_int64_time)
+
+    # 7) Distinct consecutive tabular timestamps (even closely spaced in ULPs)
+    # must never collapse to equal timestamps in the returned history.
+    for t0, t1 in ((1e12, 1e12 + 0.5), (1.0, 1.0 + 5e-13)):
+        close_tab = np.array(
+            [
+                [t0, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [t1, 0.002, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ]
+        )
+        close_step = StepMeca(
+            ["E", "S", "S", "S", "S", "S"], mode="tabular", tabular=close_tab
+        )
+        ref_close = solve(close_step, "ELISO", [70000.0, 0.3, 0.0], 1)
+        got_close = solve(
+            close_step,
+            "ELISO",
+            [70000.0, 0.3, 0.0],
+            1,
+            backend=lambda **problem: sim._core.solver_run(**problem),
+        )
+        np.testing.assert_array_equal(got_close["Time"], ref_close["Time"])
+
+        def collapse_time(**problem):
+            raw = sim._core.solver_run(**problem)
+            t = raw["time"].copy()
+            t[1] = t[0]
+            raw["time"] = t
+            return raw
+
+        with pytest.raises(ValueError, match="chronological"):
+            solve(close_step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=collapse_time)

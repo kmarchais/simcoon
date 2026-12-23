@@ -36,14 +36,21 @@ def _exact_int(value: Any, name: str) -> int:
 
 def _expected_schedule(
     blocks_py: Sequence[dict[str, Any]],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[
+    np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
+]:
     blocks_i: list[int] = []
     cycles_i: list[int] = []
     steps_i: list[int] = []
     incs_i: list[int] = []
     times_f: list[float] = []
-    t_terms: list[float] = []
+    accum_to_tab: list[bool] = []
+    # Incremental Neumaier compensated sum keeps O(1) work per step while
+    # avoiding multi-step floating-point drift (e.g. 0.7 + 0.1 vs 0.8).
+    t_sum = 0.0
+    t_comp = 0.0
     t_cur = 0.0
+    prev_was_accum = False
     for b_idx, block in enumerate(blocks_py):
         ncycle = int(block["ncycle"])
         control_type = int(block.get("control_type", 1))
@@ -56,15 +63,26 @@ def _expected_schedule(
                         t_vals = tab[:, 0]
                         times_f.extend(t_vals.tolist())
                         t_cur = float(t_vals[-1])
-                        t_terms = [t_cur]
+                        t_sum = t_cur
+                        t_comp = 0.0
                     else:
                         times_f.extend([t_cur] * n_inc)
+                    if n_inc > 0:
+                        accum_to_tab.append(prev_was_accum)
+                        if n_inc > 1:
+                            accum_to_tab.extend([False] * (n_inc - 1))
+                        prev_was_accum = False
                 elif step.get("Dn_inc", 0.0) > 0.0:
                     n_inc = math.floor(1.0 / step["Dn_inc"] + 0.5)
                     if n_inc > 0:
                         step_time = float(step["time"])
-                        t_terms.append(step_time)
-                        t_end = math.fsum(t_terms)
+                        next_sum = t_sum + step_time
+                        if abs(t_sum) >= abs(step_time):
+                            t_comp += (t_sum - next_sum) + step_time
+                        else:
+                            t_comp += (step_time - next_sum) + t_sum
+                        t_sum = next_sum
+                        t_end = t_sum + t_comp
                         if control_type >= 5 and int(step["mode"]) == 2:
                             # Geodesic sinusoidal time weighting (step_meca.cpp).
                             k = np.arange(1, n_inc + 1, dtype=np.float64)
@@ -79,6 +97,8 @@ def _expected_schedule(
                                 times_f.append(t_cur + k * dt)
                             times_f.append(t_end)
                         t_cur = t_end
+                        accum_to_tab.extend([False] * n_inc)
+                        prev_was_accum = True
                 else:
                     n_inc = 0
                 if n_inc > 0:
@@ -92,6 +112,7 @@ def _expected_schedule(
         np.array(steps_i, dtype=np.int64),
         np.array(incs_i, dtype=np.int64),
         np.array(times_f, dtype=np.float64),
+        np.array(accum_to_tab, dtype=bool),
     )
 
 
@@ -129,7 +150,9 @@ def _check_array(
 def _validate_solver_result(
     raw: Any,
     *,
-    schedule: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    schedule: tuple[
+        np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray
+    ],
     nstatev: int,
     record_tangent: bool,
     thermomechanical: bool,
@@ -162,7 +185,7 @@ def _validate_solver_result(
             f"solver backend field 'time' must be a finite real 1D array, got shape {time.shape} dtype {time.dtype}"
         )
     n = time.shape[0]
-    exp_block, exp_cycle, exp_step, exp_inc, exp_time = schedule
+    exp_block, exp_cycle, exp_step, exp_inc, exp_time, exp_accum_to_tab = schedule
     expected = len(exp_block)
     if status == 0 and n != expected:
         raise ValueError(
@@ -186,7 +209,10 @@ def _validate_solver_result(
             )
         if n > 1:
             exp_dt = np.diff(exp_t)
-            strict_eps = 1e-12 * np.maximum(np.abs(exp_t[:-1]), np.abs(exp_t[1:]))
+            boundary_ulp = 16.0 * np.spacing(
+                np.maximum(np.abs(exp_t[:-1]), np.abs(exp_t[1:]))
+            )
+            strict_eps = np.where(exp_accum_to_tab[1:n], boundary_ulp, 0.0)
             if np.any(time[1:] < time[:-1]) or np.any(
                 (exp_dt > strict_eps) & (time[1:] <= time[:-1])
             ):
