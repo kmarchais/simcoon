@@ -1560,7 +1560,7 @@ class ModularMaterial:
         self._elasticity = elasticity
         self._mechanisms = list(mechanisms)
         self._props: NDArray[np.float64] | None = None
-        self._labels: Tuple[dict[str, int], dict[str, int | slice]] | None = None
+        self._labels: tuple[dict[str, int], dict[str, int | slice]] | None = None
 
     @property
     def elasticity(self) -> Elasticity:
@@ -1649,7 +1649,7 @@ class ModularMaterial:
             for mech in self._mechanisms
         )
 
-    def _build_labels(self) -> Tuple[dict[str, int], dict[str, int | slice]]:
+    def _build_labels(self) -> tuple[dict[str, int], dict[str, int | slice]]:
         """Build collision-free property and state-variable index maps."""
         if self._labels is not None:
             return self._labels
@@ -1666,7 +1666,7 @@ class ModularMaterial:
         add_props("elasticity", ["type"])
         el = self._elasticity
         if isinstance(el, IsotropicElasticity):
-            elastic_names: List[str] = ["convention", "C1", "C2", "alpha"]
+            elastic_names: list[str] = ["convention", "C1", "C2", "alpha"]
         elif isinstance(el, CubicElasticity):
             elastic_names = ["convention", "C1", "C2", "C3", "alpha"]
         elif isinstance(el, TransverseIsotropicElasticity):
@@ -1773,7 +1773,7 @@ class ModularMaterial:
 
                 iso = mech.isotropic_hardening
                 if isinstance(iso, NoIsotropicHardening):
-                    iso_names: List[str] = []
+                    iso_names: list[str] = []
                 elif isinstance(iso, LinearIsotropicHardening):
                     iso_names = ["H"]
                 elif isinstance(iso, PowerLawHardening):
@@ -1797,7 +1797,7 @@ class ModularMaterial:
 
                 kin = mech.kinematic_hardening
                 if isinstance(kin, NoKinematicHardening):
-                    kin_names: List[str] = []
+                    kin_names: list[str] = []
                 elif isinstance(kin, PragerHardening):
                     kin_names = ["C"]
                 elif isinstance(kin, ArmstrongFrederickHardening):

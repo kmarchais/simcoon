@@ -45,6 +45,7 @@ def _expected_schedule(
     t_cur = 0.0
     for b_idx, block in enumerate(blocks_py):
         ncycle = int(block["ncycle"])
+        control_type = int(block.get("control_type", 1))
         for cycle in range(ncycle):
             for s_idx, step in enumerate(block["steps"]):
                 if step["mode"] == 3:
@@ -57,12 +58,19 @@ def _expected_schedule(
                     else:
                         times_f.extend([t_cur] * n_inc)
                 elif step.get("Dn_inc", 0.0) > 0.0:
-                    n_inc = int(math.floor(1.0 / step["Dn_inc"] + 0.5))
+                    n_inc = math.floor(1.0 / step["Dn_inc"] + 0.5)
                     if n_inc > 0:
                         step_time = float(step["time"])
-                        dt = step_time / n_inc
-                        for k in range(1, n_inc + 1):
-                            times_f.append(t_cur + k * dt)
+                        if control_type >= 5 and int(step["mode"]) == 2:
+                            # Geodesic sinusoidal time weighting (step_meca.cpp).
+                            k = np.arange(1, n_inc + 1, dtype=np.float64)
+                            w = np.cos(math.pi + k * 2.0 * math.pi / (n_inc + 1)) + 1.0
+                            dts = (w / float(w.sum())) * step_time
+                            times_f.extend((t_cur + np.cumsum(dts)).tolist())
+                        else:
+                            dt = step_time / n_inc
+                            for k in range(1, n_inc + 1):
+                                times_f.append(t_cur + k * dt)
                         t_cur += step_time
                 else:
                     n_inc = 0
@@ -166,6 +174,21 @@ def _validate_solver_result(
             raise ValueError(
                 "solver backend 'time' values do not match the requested schedule"
             )
+        if (exp_t[0] > 0.0 and time_f[0] <= 0.0) or (
+            exp_t[0] >= 0.0 and time_f[0] < 0.0
+        ):
+            raise ValueError(
+                "solver backend 'time' values violate chronological order"
+            )
+        if n > 1:
+            exp_dt = np.diff(exp_t)
+            got_dt = np.diff(time_f)
+            if np.any((exp_dt > 0.0) & (got_dt <= 0.0)) or np.any(
+                (exp_dt >= 0.0) & (got_dt < 0.0)
+            ):
+                raise ValueError(
+                    "solver backend 'time' values violate chronological order"
+                )
     empty_ok = status == 1 and n == 0
 
     validated["T"] = _check_array(raw, "T", ((n,),), kind="fi")

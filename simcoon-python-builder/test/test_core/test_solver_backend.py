@@ -370,18 +370,69 @@ def test_finite_strain_singular_or_inverted_F1_rejected_and_valid_archive_finite
 
 
 def test_reversed_tabular_timestamps_are_rejected():
-    tab = np.array(
-        [
-            [0.25, 0.0005, 0.0, 0.0, 0.0, 0.0, 0.0],
-            [1.0, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0],
-        ]
-    )
-    step = StepMeca("strain", mode="tabular", tabular=tab)
+    for t0, t1 in ((0.25, 1.0), (1.0, 1.000005)):
+        tab = np.array(
+            [
+                [t0, 0.0005, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [t1, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ]
+        )
+        step = StepMeca("strain", mode="tabular", tabular=tab)
 
-    def reverse_time(**problem):
-        raw = sim._core.solver_run(**problem)
-        raw["time"] = raw["time"][::-1].copy()
-        return raw
+        def reverse_time(**problem):
+            raw = sim._core.solver_run(**problem)
+            raw["time"] = raw["time"][::-1].copy()
+            return raw
 
-    with pytest.raises(ValueError, match="time"):
-        solve(step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=reverse_time)
+        with pytest.raises(ValueError, match="time"):
+            solve(step, "ELISO", [70000.0, 0.3, 0.0], 1, backend=reverse_time)
+
+
+def test_sinusoidal_kinematic_F_and_gradU_schedules_match_native():
+    from simcoon.solver import Block, StepThermomeca
+
+    F_target = [1.05, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    gradU_target = [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for control_type, target in (("F", F_target), ("gradU", gradU_target)):
+        meca_block = Block(
+            [StepMeca("F", value=target, time=1.0, ninc=3, mode="sinusoidal")],
+            control_type=control_type,
+        )
+        ref_m = solve([meca_block], "ELISO", [70000.0, 0.3, 0.0], 1)
+        got_m = solve(
+            [meca_block],
+            "ELISO",
+            [70000.0, 0.3, 0.0],
+            1,
+            backend=lambda **problem: sim._core.solver_run(**problem),
+        )
+        np.testing.assert_allclose(got_m["Time"], [0.25, 0.75, 1.0], atol=1e-14)
+        np.testing.assert_allclose(got_m["Time"], ref_m["Time"], atol=1e-14)
+        np.testing.assert_allclose(got_m["Stress"], ref_m["Stress"], atol=1e-12)
+
+        thermo_block = Block(
+            [
+                StepThermomeca(
+                    "F",
+                    value=target,
+                    time=1.0,
+                    ninc=3,
+                    mode="sinusoidal",
+                    thermal_control="temperature",
+                    T_final=303.15,
+                )
+            ],
+            control_type=control_type,
+        )
+        tprops = [7800.0, 500.0, 210000.0, 0.3, 1e-5]
+        ref_t = solve([thermo_block], "ELISO", tprops, 1)
+        got_t = solve(
+            [thermo_block],
+            "ELISO",
+            tprops,
+            1,
+            backend=lambda **problem: sim._core.solver_run(**problem),
+        )
+        np.testing.assert_allclose(got_t["Time"], [0.25, 0.75, 1.0], atol=1e-14)
+        np.testing.assert_allclose(got_t["Time"], ref_t["Time"], atol=1e-14)
+        np.testing.assert_allclose(got_t["Stress"], ref_t["Stress"], atol=1e-12)
